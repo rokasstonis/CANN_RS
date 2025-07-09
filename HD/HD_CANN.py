@@ -9,10 +9,10 @@ class HD_CANN:
         self,
         n_cells=100,
         tau=10.0,
-        k=0.5,
-        alpha=0.1,
-        sigma=0.01,
-        I_ext_mag=1.0
+        k=1,
+        alpha=0.4,
+        sigma=0.8,
+        I_ext_mag=3.0
     ):
         """
         Initialize the Head Direction Cell model with specified parameters.
@@ -99,7 +99,9 @@ class HD_CANN:
             Updated activity of the head direction cells.
         """
         #apply activation function to the current activity
-        r = self.activation_function(activity)
+        r_1 = self.activation_function(activity)
+        r_2 = 1.0 + self.k * sum(r_1)  # Rescaled inhibition term
+        r = r_1 / r_2  # Normalized activity with rescaled inhibition
 
         #calculate the excitatory input
         I_excite = self.W_exc @ r 
@@ -111,7 +113,6 @@ class HD_CANN:
 
         #get the external input
         I_ext = self.I_ext_mag * np.exp(-((self.theta - HD_t) ** 2) / (2 * self.sigma ** 2))  ######### Gaussian external input
-        #LATER SET THE ANGULAR VELOCITY TERM
 
         du = (-activity + I_excite + I_ext) / self.tau  # Update rule for the activity like in Ji et al. 2024 w/o firing rate adaptation term
         
@@ -176,48 +177,5 @@ class HD_CANN:
         # Population vector magnitude
         pop_magnitude = np.sqrt(cos_sum**2 + sin_sum**2)
         
-        return pop_angle, pop_magnitude
+        return pop_angle, pop_magnitude 
 
-
-
-
-
-
-
-#        n_cells : int
-#             Number of head direction cells (default: 60)
-#         k : float
-#             Degree of rescaled inhibition (shunt inhibition parameter)
-#             k=0: no shunt inhibition, k=1: full shunt inhibition
-#         tau : float
-#             Membrane time constant (ms)
-#         alpha : float
-#             Excitatory connection strength
-#         beta : float
-#             Inhibitory connection strength
-#         sigma_exc : float
-#             Width of excitatory connections (fraction of 2π)
-#         sigma_inh : float
-#             Width of inhibitory connections (fraction of 2π)
-#         I_ext : float
-#             External input current
-#         """
-#         self.n_cells = n_cells
-#         self.k = k
-#         self.tau = tau
-#         self.alpha = alpha
-#         self.beta = beta
-#         self.sigma_exc = sigma_exc
-#         self.sigma_inh = sigma_inh
-#         self.I_ext = I_ext
-
-# # class HD_CANN(bp.DynamicalSystem):
-# #     self.__init__(self, 
-# #                   n_neurons,
-# #                   tau, #synaptic time constant, describes the decay of synaptic conductance
-# #                   #   tau_v, #time constant for firing rate adaptation variable, first modelled without,
-# #                   k, #degree of rescaled inhibition, i.e., strength of global divisive inhibition
-# #                 #   v_rest, #resting potential
-                
-                
-# #                   dt=1.0, **kwargs)
