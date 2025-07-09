@@ -23,13 +23,21 @@ colors = ['blue', 'green', 'red']
 # Run simulations for different k values
 for i, k in enumerate(k_values):
     print(f"Running simulation with k = {k}")
-    HD_func = HD_series[i]  # Use the corresponding head direction series for this k
+    HD_array = HD_series[i]  # Use the corresponding head direction series for this k
     
+    # Convert array to function
+    def HD_func(t):
+        time_index = int(t)
+        if time_index < len(HD_array):
+            return HD_array[time_index]
+        else:
+            return HD_array[-1]
+
     # Create network
     can = HD_CANN(n_cells=100, k=k, tau=100.0)
     
     # Initialize with a bump at different angles
-    initial_activity = can.create_bump_activity(HD_func[0], width=0.5, amplitude=1.0) #currently this sets the initial activity to a bump at the first HD angle
+    initial_activity = can.create_bump_activity(HD_array[0], width=0.5, amplitude=1.0) #currently this sets the initial activity to a bump at the first HD angle
 
     #     # Create two bumps at different locations
     # bump1 = can.create_bump_activity(np.pi/4, width=0.3, amplitude=1.0)    # 45°
@@ -39,7 +47,7 @@ for i, k in enumerate(k_values):
     can.reset_network(initial_activity)
     
     # Simulate without angular velocity
-    t, activity_history = can.simulate(duration=numT, dt=1)
+    t, activity_history = can.simulate(duration=numT, HD = HD_func, dt=1)
     
     # Plot activity over time (top row)
     im = axes[0, i].imshow(activity_history.T, aspect='auto', origin='lower',

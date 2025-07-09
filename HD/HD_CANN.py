@@ -105,7 +105,7 @@ class HD_CANN:
         I_excite = self.W_exc @ r 
 
         if HD is not None:
-            HD_t = HD(t)
+            HD_t = HD(t) 
         else:
             HD_t = 0
 
@@ -117,7 +117,7 @@ class HD_CANN:
         
         return du
     
-    def simulate(self, duration=1000, HD=None, dt=1.0):
+    def simulate(self, duration=1000, HD=None, dt=1):
         """
         Simulate the network dynamics
 
