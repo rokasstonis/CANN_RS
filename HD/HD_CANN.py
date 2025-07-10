@@ -9,9 +9,11 @@ class HD_CANN:
         self,
         n_cells=100,
         tau=10.0,
+        tau_v=100.0,
         k=1,
         alpha=0.4,
         sigma=0.8,
+        mbar = 15.,
         I_ext_mag=3.0
     ):
         """
@@ -21,10 +23,11 @@ class HD_CANN:
         ----------
         n_neurons - number of head direction cells (default: 100)
         tau - synaptic time constant, similar to the decay of synaptic conductance
+        tau_v - time constant for firing rate adaptation term
         k - degree of rescaled inhibition, i.e., strength of global divisive inhibition
         alpha - strength of excitatory connections
         sigma - spatial spread of excitatory connections on the ring attractor (fraction of 2π), i.e., the width of the Gaussian bell curve
-        I_ext_mag - external input magnitude (default: 1.0)
+        I_ext_mag - external input magnitude
 
         """
         # Store parameters as instance variables
@@ -33,6 +36,7 @@ class HD_CANN:
         self.k = k
         self.alpha = alpha
         self.sigma = sigma
+        self.m = mbar * tau /tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
         self.I_ext_mag = I_ext_mag
 
         #define the feature space
@@ -58,7 +62,7 @@ class HD_CANN:
                         distance = 2 * np.pi - distance
                     self.W_exc[i, j] = self.alpha * np.exp(-distance**2 / (2 * self.sigma**2))
 
-    def reset_network(self, initial_activity=None):
+    def reset_network(self, initial_activity=None, initial_adaptation=None):
         """
         Reset the network state variables.
         This method can be used to reinitialize the state of the network.
@@ -72,15 +76,21 @@ class HD_CANN:
         """
         # Initialize with small white noise
         if initial_activity is None:
-            self.activity = np.random.uniform(0.01, 0.1, self.n_cells) 
+            self.u = np.random.uniform(0.01, 0.1, self.n_cells) 
         else:
-            self.activity = initial_activity.copy()
+            self.u = initial_activity.copy()
+
+        # Initialize adaptation variable
+        if initial_adaptation is None:
+            self.v = np.zeros(self.n_cells)  # Start with no adaptation
+        else:
+            self.v = initial_adaptation.copy()
         
     def activation_function(self, x):
         """ReLU activation function"""
         return np.maximum(0, x)
     
-    def derivative(self, activity, t, HD):
+    def derivative(self, state, t, HD): #replace actiivty with a concatenated or 2D array of activity -> u  and v
         """
         Compute the dynamics of the head direction cells at time t.
 
@@ -98,8 +108,11 @@ class HD_CANN:
         np.ndarray
             Updated activity of the head direction cells.
         """
+        u = state[:self.n_cells]
+        v = state[self.n_cells:]
+        
         #apply activation function to the current activity
-        r_1 = self.activation_function(activity)
+        r_1 = self.activation_function(u) #do I need to substract the adaptation variable v here? -> no, because it is already included in the update rule
         r_2 = 1.0 + self.k * sum(r_1)  # Rescaled inhibition term
         r = r_1 / r_2  # Normalized activity with rescaled inhibition
 
@@ -112,11 +125,13 @@ class HD_CANN:
             HD_t = 0
 
         #get the external input
-        I_ext = self.I_ext_mag * np.exp(-((self.theta - HD_t) ** 2) / (2 * self.sigma ** 2))  ######### Gaussian external input
+        I_ext = self.I_ext_mag * np.exp(-((self.theta - HD_t) ** 2) / (2 * self.sigma ** 2))  # Gaussian external input
 
-        du = (-activity + I_excite + I_ext) / self.tau  # Update rule for the activity like in Ji et al. 2024 w/o firing rate adaptation term
+        du = (-u + I_excite + I_ext - self.v) / self.tau  # Update rule for the activity like in Ji et al. 2024 w/o firing rate adaptation term
+        dv = (-v + self.m * self.u) / self.tau_v #########################################################################
+        derivatives = np.concatenate((du, dv))
         
-        return du
+        return derivatives
     
     def simulate(self, duration=1000, HD=None, dt=1):
         """
@@ -141,18 +156,22 @@ class HD_CANN:
             Activity of all cells over time, shape: (n_cells, n_time_points)
         """
         t = np.arange(0, duration, dt)
+        state = np.concatenate((self.u, self.v))  # Concatenate activity and adaptation variables
         
         # Simulate using ODE solver
-        activity_history = odeint(
+        state_history = odeint(
             self.derivative, 
-            self.activity, 
+            state, 
             t,
             args=(HD, )
         )
+        activity_history = state_history[:, :self.n_cells]
+        adaptation_history = state_history[:, self.n_cells:]
+
+        self.u = activity_history[-1]  # Update current state
+        self.v = adaptation_history[-1]  # Update current adaptation state
         
-        self.activity = activity_history[-1]  # Update current state
-        
-        return t, activity_history
+        return t, activity_history, adaptation_history
     
     def create_bump_activity(self, center_angle, width=0.5, amplitude=1.0):
         """Create a Gaussian bump of activity centered at given angle"""

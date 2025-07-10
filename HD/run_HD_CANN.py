@@ -68,15 +68,15 @@ for i, k in enumerate(k_values):
     
     # Initialize with a bump at different angles
     initial_activity = None #can.create_bump_activity(0, width=0.5, amplitude=1.0) #currently this sets the initial activity to a bump at the first HD angle
+    initial_adaptation = None #can.create_bump_activity(0, width=0.5, amplitude=1.0) #currently this sets the initial adaptation to a bump at the first HD angle
 
     #     # Create two bumps at different locations
     # bump1 = can.create_bump_activity(np.pi/4, width=0.3, amplitude=1.0)    # 45°
     # bump2 = can.create_bump_activity(3*np.pi/4, width=0.3, amplitude=0.8)  # 135°
     
     # initial_activity = bump1 + bump2
-    can.reset_network(initial_activity)
+    can.reset_network(initial_activity, initial_adaptation)
     
-    # Simulate without angular velocity
     t, activity_history = can.simulate(duration=numT, HD = HD_func, dt=1)
     
     # Plot activity over time (top row)
@@ -162,56 +162,3 @@ plt.savefig(os.path.join(save_dir, "hd_cann_simulation_different_angle_onsets.pn
            bbox_inches='tight', dpi=300)
 # plt.show()
 
-
-
-# def create_ring_animation(can, activity_history, t, HD_angle, save_path):
-#     """Create an animated ring plot showing activity evolution - SSH compatible"""
-#     import matplotlib
-#     matplotlib.use('Agg')  # Ensure non-interactive backend
-#     import matplotlib.animation as animation
-#     import matplotlib.pyplot as plt
-    
-#     fig, ax = plt.subplots(subplot_kw=dict(projection='polar'), figsize=(8, 8))
-    
-#     theta_polar = can.theta + np.pi
-#     bars = ax.bar(theta_polar, activity_history[0], width=2*np.pi/can.n_cells, 
-#                  bottom=0.0, alpha=0.7)
-    
-#     ax.set_ylim(0, np.max(activity_history) * 1.2)
-#     ax.set_title('HD Ring Activity Evolution')
-#     ax.set_theta_zero_location('N')
-#     ax.set_theta_direction(-1)
-    
-#     # Mark HD input direction
-#     hd_polar = HD_angle + np.pi
-#     arrow = ax.arrow(hd_polar, 0, 0, np.max(activity_history) * 1.1, 
-#                     head_width=0.1, head_length=np.max(activity_history) * 0.05, 
-#                     fc='red', ec='red', linewidth=3, alpha=0.8)
-    
-#     def animate(frame):
-#         for bar, height in zip(bars, activity_history[frame]):
-#             bar.set_height(height)
-#         ax.set_title(f'HD Ring Activity (t = {t[frame]:.1f} ms)')
-#         return bars
-    
-#     # Create animation with explicit writer
-#     Writer = animation.writers['pillow']
-#     writer = Writer(fps=20, metadata=dict(artist='HD_CANN'), bitrate=1800)
-    
-#     anim = animation.FuncAnimation(fig, animate, frames=len(t), 
-#                                   interval=50, blit=False, repeat=True)
-    
-#     try:
-#         anim.save(save_path, writer=writer)
-#         print(f"Animation saved successfully to {save_path}")
-#     except Exception as e:
-#         print(f"Failed to save animation: {e}")
-#         # Fallback: save static frames instead
-#         for i in range(0, len(t), 10):  # Every 10th frame
-#             animate(i)
-#             plt.savefig(save_path.replace('.gif', f'_frame_{i:03d}.png'), dpi=150)
-    
-#     plt.close(fig)
-
-# create_ring_animation(can, activity_history, t, HD_angles[i], 
-#                      os.path.join(save_dir, f"ring_animation_k{k}.gif"))
