@@ -1,4 +1,4 @@
-from HD_CANN import HD_CANN
+# from HD_CANN import HD_CANN
 
 import numpy as np
 from scipy import stats as stats
@@ -13,7 +13,7 @@ os.makedirs(save_dir, exist_ok=True)
 fig, axes = plt.subplots(3, 3, figsize=(15, 12))
 
 # Parameters
-numT=100
+numT=500
 k_values = [0.5, 0.5, 0.5]
 HD_angles = [np.pi/2, np.pi, 3*np.pi/2]  # Head direction angles in radians, equivalent to 90°, 180°, and 270°
 noise_std = 0.3
@@ -37,7 +37,7 @@ HD_series = []
 for angle, onset in zip(HD_angles, onsets):
     # Create a series with a constant angle and noise
     arr = np.random.normal(0, 2*np.pi, numT)  # Additive white noise
-    arr[onset:] = angle #+ np.random.normal(0, noise_std, numT[onset:])  # Keep initial part constant until onset
+    arr[onset:][1::50] = angle #+ np.random.normal(0, noise_std, numT[onset:])  # Keep initial part constant until onset
     HD_series.append(arr)
 
 
@@ -64,7 +64,7 @@ for i, k in enumerate(k_values):
             return HD_array[-1]
 
     # Create network
-    can = HD_CANN(n_cells=100, k=k, tau=5.0)
+    can = HD_CANN(n_cells=100, k=k, tau=50.0, tau_v=100)
     
     # Initialize with a bump at different angles
     initial_activity = None #can.create_bump_activity(0, width=0.5, amplitude=1.0) #currently this sets the initial activity to a bump at the first HD angle
@@ -77,7 +77,7 @@ for i, k in enumerate(k_values):
     # initial_activity = bump1 + bump2
     can.reset_network(initial_activity, initial_adaptation)
     
-    t, activity_history = can.simulate(duration=numT, HD = HD_func, dt=1)
+    t, activity_history, adaptation_history = can.simulate(duration=numT, HD = HD_func, dt=1)
     
     # Plot activity over time (top row)
     im = axes[0, i].imshow(activity_history.T, aspect='auto', origin='lower',
@@ -158,7 +158,102 @@ legend_elements = [
 fig.legend(handles=legend_elements, loc='lower center', ncol=2, bbox_to_anchor=(0.5, -0.02))
 
 plt.tight_layout()
-plt.savefig(os.path.join(save_dir, "hd_cann_simulation_different_angle_onsets.png"), 
+plt.savefig(os.path.join(save_dir, "hd_cann_simulation_different_angle_onsets_w_adaptation.png"), 
            bbox_inches='tight', dpi=300)
 # plt.show()
 
+#Plotting function to visualize results
+
+def plot_hd_cann_results(
+    t, activity_histories, adaptation_histories, can_list, 
+    k_values, HD_angles, onsets, colors, save_dir = None, filename="hd_cann_plot.png"
+):
+    """
+    Plots activity evolution, averaged activity profile, and ring plots for multiple CANN simulations.
+
+    Parameters
+    ----------
+    t : array
+        Time points array.
+    activity_histories : list of np.ndarray
+        List of activity histories for each simulation (shape: [n_time, n_cells]).
+    adaptation_histories : list of np.ndarray
+        List of adaptation histories for each simulation (shape: [n_time, n_cells]).
+    can_list : list of HD_CANN
+        List of HD_CANN objects used in the simulations.
+    k_values : list
+        List of k values for each simulation.
+    HD_angles : list
+        List of HD angles (in radians) for each simulation.
+    onsets : list
+        List of onset times for each simulation.
+    colors : list
+        List of colors for each simulation.
+    save_dir : str
+        Directory to save the figure.
+    filename : str
+        Name of the output file.
+    """
+    import matplotlib.pyplot as plt
+    from scipy import stats
+    import numpy as np
+    import os
+
+    fig, axes = plt.subplots(3, 3, figsize=(15, 12))
+
+    for i, (activity_history, can, k) in enumerate(zip(activity_histories, can_list, k_values)):
+        # Activity evolution (top row)
+        im = axes[0, i].imshow(activity_history.T, aspect='auto', origin='lower',
+                               extent=[0, t[-1], 0, 360], cmap='hot')
+        axes[0, i].set_title(f'Activity Evolution (k={k})')
+        axes[0, i].set_xlabel('Time (ms)')
+        axes[0, i].set_ylabel('Cells ~ preferred direction (degrees)')
+        plt.colorbar(im, ax=axes[0, i])
+
+        # Averaged activity profile (middle row)
+        avg_profile = stats.circmean(activity_history, axis=0)
+        axes[1, i].plot(np.degrees(can.theta), avg_profile, 
+                        color=colors[i], linewidth=2, label=f'k={k}')
+        axes[1, i].set_title(f'Averaged Activity Profile (k={k})')
+        axes[1, i].set_xlabel('Preferred Direction (degrees)')
+        axes[1, i].set_ylabel('Activity')
+        axes[1, i].grid(True, alpha=0.3)
+
+        # Ring plot (bottom row)
+        ax_ring = axes[2, i]
+        ax_ring.remove()
+        ax_ring = fig.add_subplot(3, 3, 7+i, projection='polar')
+        theta_polar = can.theta
+        bars = ax_ring.bar(theta_polar, avg_profile, width=2*np.pi/can.n_cells, 
+                           bottom=0.0, alpha=0.7, color=colors[i])
+
+        # Add a circle showing average activity level
+        circle_radius = stats.circmean(avg_profile, axis=0)
+        circle = plt.Circle((0, 0), circle_radius, fill=False, color='black', 
+                            linestyle='--', linewidth=2, transform=ax_ring.transData._b)
+        ax_ring.add_patch(circle)
+
+        ax_ring.set_title(f'Final Activity Ring (k={k})', pad=20)
+        ax_ring.set_ylim(0, np.max(avg_profile) * 1.2)
+        ax_ring.set_theta_zero_location('N')
+        ax_ring.set_theta_direction(-1)
+        ax_ring.grid(True, alpha=0.3)
+
+        # Population vector
+        pop_angle, pop_mag = can.get_population_vector(avg_profile)
+        ax_ring.arrow(pop_angle, 0, 0, pop_mag * 0.8, 
+                      head_width=0.1, head_length=pop_mag * 0.05, 
+                      fc='yellow', ec='orange', linewidth=2, alpha=0.9)
+
+    legend_elements = [
+        plt.Line2D([0], [0], color='orange', lw=2, label='Population Vector')
+    ]
+    fig.legend(handles=legend_elements, loc='lower center', ncol=2, bbox_to_anchor=(0.5, -0.02))
+
+    plt.tight_layout()
+    if save_dir is not None:
+        os.makedirs(save_dir, exist_ok=True)
+        plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight', dpi=300)
+        plt.close(fig)
+    else:
+        plt.show()

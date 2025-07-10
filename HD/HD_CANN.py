@@ -13,7 +13,7 @@ class HD_CANN:
         k=1,
         alpha=0.4,
         sigma=0.8,
-        mbar = 15.,
+        mbar = 75.0,
         I_ext_mag=3.0
     ):
         """
@@ -33,10 +33,11 @@ class HD_CANN:
         # Store parameters as instance variables
         self.n_cells = n_cells
         self.tau = tau
+        self.tau_v = tau_v
         self.k = k
         self.alpha = alpha
         self.sigma = sigma
-        self.m = mbar * tau /tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
+        self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
         self.I_ext_mag = I_ext_mag
 
         #define the feature space
