@@ -238,6 +238,11 @@ class HD_CANN:
             u += dt * du
             v += dt * dv
 
+            
+            # Enforce non-negativity
+            u = np.maximum(u, 0)
+
+            
             # Store
             activity_history[i] = u
             adaptation_history[i] = v
