@@ -11,7 +11,7 @@ class HD_CANN:
         tau=10.0,
         tau_v=100.0,
         k=1,
-        alpha=0.4,
+        alpha=4.0,
         sigma=0.8,
         mbar = 75.0,
         I_ext_mag=3.0
@@ -35,10 +35,11 @@ class HD_CANN:
         self.tau = tau
         self.tau_v = tau_v
         self.k = k
-        self.alpha = alpha
+        self.alpha = alpha / n_cells * 20 
         self.sigma = sigma
         self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
         self.I_ext_mag = I_ext_mag
+        # self.J0 = J0  # maximum connection value
 
         #define the feature space
         self.theta = np.linspace(0, 2*np.pi, n_cells, endpoint=False)  # Head direction angles
@@ -62,6 +63,7 @@ class HD_CANN:
                     if distance > np.pi: #take the shortest distance on the circle by approaching the other side of the circle
                         distance = 2 * np.pi - distance
                     self.W_exc[i, j] = self.alpha * np.exp(-distance**2 / (2 * self.sigma**2))
+                    
 
     def reset_network(self, initial_activity=None, initial_adaptation=None):
         """
@@ -83,7 +85,7 @@ class HD_CANN:
 
         # Initialize adaptation variable
         if initial_adaptation is None:
-            self.v = np.zeros(self.n_cells)  # Start with no adaptation
+            self.v = np.random.uniform(0.01, 0.1, self.n_cells) #np.zeros(self.n_cells)  # Start with no adaptation
         else:
             self.v = initial_adaptation.copy()
         

@@ -162,7 +162,7 @@ def animate_ring_activity_notebook(activity_history, theta, fps=30):
     plt.close(fig)  # Prevent duplicate static plot
     return HTML(ani.to_jshtml())
 
-def animate_ring_activity_notebook_point(activity_history, theta, hd_values, fps=30):
+def animate_ring_activity_notebook_point(activity_history, theta, hd_values, fps=30, save_path=None):
     """
     Display an animation of activity on a ring of cells inline in a Jupyter notebook.
     Includes an arrow showing the current head direction.
@@ -216,11 +216,23 @@ def animate_ring_activity_notebook_point(activity_history, theta, hd_values, fps
         
         ax.set_title(f"t = {frame}")
         return scat, new_arrow
-
-    # Use blit=False since we're modifying artists
+        
     ani = animation.FuncAnimation(fig, update, frames=n_time, interval=1000/fps, blit=False)
-    plt.close(fig)  # Prevent duplicate static plot
-    return HTML(ani.to_jshtml())
+    
+    if save_path is not None:
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        ani.save(save_path, writer='ffmpeg', fps=fps)
+        plt.close(fig)
+        print(f"Saved animation to {save_path}")
+        return None
+    else:
+        plt.close(fig)
+        return HTML(ani.to_jshtml())
+    
+    # # Use blit=False since we're modifying artists
+    # ani = animation.FuncAnimation(fig, update, frames=n_time, interval=1000/fps, blit=False)
+    # plt.close(fig)  # Prevent duplicate static plot
+    # return HTML(ani.to_jshtml())
 
 # def animate_ring_activity_notebook(activity_history, theta, hd_values, fps=30):
 #     """
