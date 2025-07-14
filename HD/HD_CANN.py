@@ -111,30 +111,41 @@ class HD_CANN:
         np.ndarray
             Updated activity of the head direction cells.
         """
-        u = state[:self.n_cells]
+        u = state[:self.n_cells] #not self. since the most recent is extracted in the simulate function
         v = state[self.n_cells:]
         
         #apply activation function to the current activity
-        r_1 = self.u**2 #self.activation_function(self.u) #do I need to substract the adaptation variable v here? -> no, because it is already included in the update rule
+        r_1 = u**2 #self.activation_function(u) 
         r_2 = 1.0 + self.k * sum(r_1)  # Rescaled inhibition term
         r = r_1 / r_2  # Normalized activity with rescaled inhibition
+
+        # enforce non-negativity!!!!!!!!!!!!!!!
 
         #calculate the excitatory input
         I_excite = self.W_exc @ r 
 
         if HD is not None:
-            HD_t = HD(t) 
+            HD_t = HD(t)
+            angle_diff = np.abs(self.theta - HD_t)
+            angle_diff = np.minimum(angle_diff, 2 * np.pi - angle_diff)
+            I_ext = self.I_ext_mag * np.exp(-angle_diff**2 / (2 * self.sigma ** 2))
         else:
-            HD_t = 0
+            I_ext = np.zeros(self.n_cells)
+        
 
-        #get the external input
-        I_ext = self.I_ext_mag * np.exp(-(np.minimum(np.abs(self.theta - HD_t), 2 * np.pi - np.abs(self.theta - HD_t)) ** 2) / (2 * self.sigma ** 2))  # Gaussian external input
+        # if HD is not None:
+        #     HD_t = HD(t) 
+        # else:
+        #     HD_t = 0
+
+        # #get the external input
+        # I_ext = self.I_ext_mag * np.exp(-(np.minimum(np.abs(self.theta - HD_t), 2 * np.pi - np.abs(self.theta - HD_t)) ** 2) / (2 * self.sigma ** 2))  # Gaussian external input
         # I_ext += np.random.normal(0, 0.01, self.n_cells)  # Additive white noise
 
         # Additive white noise
         # noise = np.random.normal(0, 0.01, self.n_cells)  # Adjust stddev as needed + noise
-        du = (-u + I_excite + I_ext - self.v) / self.tau 
-        dv = (-v + self.m * self.u) / self.tau_v 
+        du = (-u + I_excite + I_ext - v) / self.tau 
+        dv = (-v + self.m * u) / self.tau_v 
         derivatives = np.concatenate((du, dv))
         
         return derivatives
@@ -162,7 +173,7 @@ class HD_CANN:
             Activity of all cells over time, shape: (n_cells, n_time_points)
         """
         t = np.arange(0, duration, dt)
-        state = np.concatenate((self.u, self.v))  # Concatenate activity and adaptation variables
+        state = np.concatenate((np.maximum(self.u, 0), self.v))  # Concatenate activity and adaptation variables
         
         # Simulate using ODE solver
         state_history = odeint(
@@ -177,81 +188,81 @@ class HD_CANN:
         self.u = np.maximum(activity_history[-1], 0)  # Update current state, set negative values to zero
         self.v = adaptation_history[-1]  # Update current adaptation state
         
-        return t, activity_history, adaptation_history
+        return t, np.maximum(activity_history, 0), adaptation_history
     
-    def simulate_euler(self, duration=1000, dt=1.0, HD=None):
-        """
-        Simulate the network dynamics using Euler integration.
+    # def simulate_euler(self, duration=1000, dt=1.0, HD=None):
+    #     """
+    #     Simulate the network dynamics using Euler integration.
 
-        Parameters
-        ----------
-        duration : float
-            Simulation duration in ms
-        dt : float
-            Time step in ms
-        HD : callable
-            A function HD(t) that returns the current head direction angle (in radians)
+    #     Parameters
+    #     ----------
+    #     duration : float
+    #         Simulation duration in ms
+    #     dt : float
+    #         Time step in ms
+    #     HD : callable
+    #         A function HD(t) that returns the current head direction angle (in radians)
 
-        Returns
-        -------
-        t : np.ndarray
-            Array of time points
-        activity_history : np.ndarray
-            History of membrane potentials u, shape (n_timepoints, n_cells)
-        adaptation_history : np.ndarray
-            History of adaptation variables v, shape (n_timepoints, n_cells)
-        """
-        t = np.arange(0, duration, dt)
-        n_steps = len(t)
+    #     Returns
+    #     -------
+    #     t : np.ndarray
+    #         Array of time points
+    #     activity_history : np.ndarray
+    #         History of membrane potentials u, shape (n_timepoints, n_cells)
+    #     adaptation_history : np.ndarray
+    #         History of adaptation variables v, shape (n_timepoints, n_cells)
+    #     """
+    #     t = np.arange(0, duration, dt)
+    #     n_steps = len(t)
 
-        # Initialize history arrays
-        activity_history = np.zeros((n_steps, self.n_cells))
-        adaptation_history = np.zeros((n_steps, self.n_cells))
+    #     # Initialize history arrays
+    #     activity_history = np.zeros((n_steps, self.n_cells))
+    #     adaptation_history = np.zeros((n_steps, self.n_cells))
 
-        # Initial state
-        u = self.u.copy()
-        v = self.v.copy()
+    #     # Initial state
+    #     u = self.u.copy()
+    #     v = self.v.copy()
 
-        for i, time in enumerate(t):
-            # Calculate firing rates (ReLU^2 form, normalized)
-            r_1 = u**2
-            r_2 = 1.0 + self.k * np.sum(r_1)
-            r = r_1 / r_2
+    #     for i, time in enumerate(t):
+    #         # Calculate firing rates (ReLU^2 form, normalized)
+    #         r_1 = u**2
+    #         r_2 = 1.0 + self.k * np.sum(r_1)
+    #         r = r_1 / r_2
 
-            # Excitatory input from other neurons
-            I_excite = self.W_exc @ r
+    #         # Excitatory input from other neurons
+    #         I_excite = self.W_exc @ r
 
-            # External input (from HD signal)
-            if HD is not None:
-                HD_t = HD(time)
-                angle_diff = np.abs(self.theta - HD_t)
-                angle_diff = np.minimum(angle_diff, 2 * np.pi - angle_diff)
-                I_ext = self.I_ext_mag * np.exp(-angle_diff**2 / (2 * self.sigma ** 2))
-            else:
-                I_ext = np.zeros(self.n_cells)
+    #         # External input (from HD signal)
+    #         if HD is not None:
+    #             HD_t = HD(time)
+    #             angle_diff = np.abs(self.theta - HD_t)
+    #             angle_diff = np.minimum(angle_diff, 2 * np.pi - angle_diff)
+    #             I_ext = self.I_ext_mag * np.exp(-angle_diff**2 / (2 * self.sigma ** 2))
+    #         else:
+    #             I_ext = np.zeros(self.n_cells)
 
-            # Update equations
-            du = (-u + I_excite + I_ext - v) / self.tau
-            dv = (-v + self.m * u) / self.tau_v
+    #         # Update equations
+    #         du = (-u + I_excite + I_ext - v) / self.tau
+    #         dv = (-v + self.m * u) / self.tau_v
 
-            # Euler step
-            u += dt * du
-            v += dt * dv
-
-            
-            # Enforce non-negativity
-            u = np.maximum(u, 0)
+    #         # Euler step
+    #         u += dt * du
+    #         v += dt * dv
 
             
-            # Store
-            activity_history[i] = u
-            adaptation_history[i] = v
+    #         # Enforce non-negativity
+    #         u = np.maximum(u, 0)
 
-        # Update internal state
-        self.u = u
-        self.v = v
+            
+    #         # Store
+    #         activity_history[i] = u
+    #         adaptation_history[i] = v
 
-        return t, activity_history, adaptation_history
+    #     # Update internal state
+    #     self.u = u
+    #     self.v = v
+
+    #     return t, activity_history, adaptation_history
 
     
     def create_bump_activity(self, center_angle, width=0.5, amplitude=1.0):
