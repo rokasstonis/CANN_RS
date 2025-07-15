@@ -14,7 +14,8 @@ class HD_CANN:
         alpha=4.0,
         sigma=0.8,
         mbar = 75.0,
-        I_ext_mag=3.0
+        I_ext_mag=3.0,
+        adaptation=True  # Whether to use adaptation variable
     ):
         """
         Initialize the Head Direction Cell model with specified parameters.
@@ -39,6 +40,7 @@ class HD_CANN:
         self.sigma = sigma
         self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
         self.I_ext_mag = I_ext_mag
+        self.adaptation = adaptation  
         # self.J0 = J0  # maximum connection value
 
         #define the feature space
@@ -144,8 +146,12 @@ class HD_CANN:
 
         # Additive white noise
         # noise = np.random.normal(0, 0.01, self.n_cells)  # Adjust stddev as needed + noise
-        du = (-u + I_excite + I_ext - v) / self.tau 
-        dv = (-v + self.m * u) / self.tau_v 
+        if self.adaptation:
+            du = (-u + I_excite + I_ext - v) / self.tau # - v
+            dv = (-v + self.m * u) / self.tau_v 
+        else:
+            du = (-u + I_excite + I_ext) / self.tau # - v
+            dv = (-v + self.m * u) / self.tau_v 
         derivatives = np.concatenate((du, dv))
         
         return derivatives
@@ -277,16 +283,63 @@ class HD_CANN:
         return activity
     
     def get_population_vector(self, activity):
-        """Calculate mean angle from activity"""
-        # Compute population vector
-        cos_sum = np.sum(activity * np.cos(self.theta))
-        sin_sum = np.sum(activity * np.sin(self.theta))
+        """
+        Calculate population vector from activity.
         
-        # Population vector angle
-        pop_angle = np.arctan2(sin_sum, cos_sum)
+        Parameters:
+        -----------
+        activity : np.ndarray
+            Either 1D array (n_cells,) for single time point
+            or 2D array (n_time, n_cells) for time series
+            
+        Returns:
+        --------
+        pop_angle : float or np.ndarray
+            Population vector angle(s) in radians [0, 2π]
+        pop_magnitude : float or np.ndarray  
+            Population vector magnitude(s)
+        """
+        if activity.ndim == 1:
+            # Single time point
+            cos_sum = np.sum(activity * np.cos(self.theta))
+            sin_sum = np.sum(activity * np.sin(self.theta))
+            pop_angle = np.arctan2(sin_sum, cos_sum)
+            pop_magnitude = np.sqrt(cos_sum**2 + sin_sum**2)
+        else:
+            # Time series (2D array)
+            cos_sum = np.sum(activity * np.cos(self.theta), axis=1)
+            sin_sum = np.sum(activity * np.sin(self.theta), axis=1)
+            pop_angle = np.arctan2(sin_sum, cos_sum)
+            pop_magnitude = np.sqrt(cos_sum**2 + sin_sum**2)
         
-        # Population vector magnitude
-        pop_magnitude = np.sqrt(cos_sum**2 + sin_sum**2)
+        # Wrap angle to [0, 2π] range
+        pop_angle = (pop_angle + 2*np.pi) % (2*np.pi)
         
-        return pop_angle, pop_magnitude 
+        return pop_angle, pop_magnitude
+    
+    def circular_distance(angle1, angle2, period=2*np.pi):
+        """
+        Calculate the circular distance between two angles.
+        
+        Parameters:
+        -----------
+        angle1 : float or np.ndarray
+            First angle(s) in radians
+        angle2 : float or np.ndarray  
+            Second angle(s) in radians
+        period : float
+            Period of the circular variable (default: 2π for radians)
+            
+        Returns:
+        --------
+        distance : float or np.ndarray
+            Circular distance(s) between the angles (always positive, ≤ π)
+        """
+        # Calculate absolute difference
+        diff = np.abs(angle1 - angle2)
+        
+        # Take the shorter path around the circle
+        distance = np.minimum(diff, period - diff)
+        
+        return distance
 
