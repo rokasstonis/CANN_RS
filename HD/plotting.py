@@ -4,6 +4,7 @@ from scipy import stats
 import numpy as np
 import os
 from IPython.display import HTML
+from numba import jit
 plt.rcParams['animation.embed_limit'] = 200.0  # value in MB
 
 def plot_hd_cann_results(
@@ -228,6 +229,64 @@ def animate_ring_activity_notebook_point(activity_history, theta, hd_values, fps
     else:
         plt.close(fig)
         return HTML(ani.to_jshtml())
+    
+
+from scipy.interpolate import interp1d
+
+def interpolate_to_common_grid(curve, original_angles, common_angles):
+    f = interp1d(original_angles, curve, kind='cubic', fill_value='extrapolate')
+    return f(common_angles)
+
+
+@jit
+def find_best_shift_interp(curve1, angles1, curve2, angles2, n_cells = 100, steps=360, period = 2 * np.pi):
+    """
+    Interpolates both curves to a common grid and finds the shift that maximizes
+    Pearson correlation by circularly shifting one of them.
+    
+    Parameters:
+    - curve1, curve2: arrays of activity values
+    - angles1, angles2: corresponding angles (in radians), must be 1D arrays
+    - n_cells: number of cells in the ring (for common grid, default is 100),
+    - steps: number of shift steps (higher = finer resolution)
+    - period: period of the circular shift (default is 2 * pi for radians)
+    
+    Returns:
+    - best_shift_angle: angle (in radians) for best alignment
+    - max_corr: maximum Pearson correlation
+    """
+    # Ensure unique angles for curve1
+    unique_angles1, unique_indices1 = np.unique(angles1, return_index=True)
+    curve1_unique = curve1[unique_indices1]
+
+    # Ensure unique angles for curve2
+    unique_angles2, unique_indices2 = np.unique(angles2, return_index=True)
+    curve2_unique = curve2[unique_indices2]
+
+    # Define common grid
+    common_angles = np.linspace(0, 2*np.pi, n_cells, endpoint=False)
+    
+    # Interpolate both curves
+    curve1_interp = interpolate_to_common_grid(curve1_unique, unique_angles1, common_angles)
+    curve2_interp = interpolate_to_common_grid(curve2_unique, unique_angles2, common_angles)
+    
+    # Search for best shift
+    n = len(common_angles)
+    max_corr = -np.inf
+    best_shift = 0
+
+    for i in range(steps):
+        shift_idx = int(round(i * n / steps))
+        shifted = np.roll(curve2_interp, shift_idx)
+        corr, _ = stats.pearsonr(curve1_interp, shifted)
+        if corr > max_corr:
+            max_corr = corr
+            best_shift = shift_idx
+
+    best_shift_angle = (2 * np.pi * best_shift) / n
+    best_shift_angle = (best_shift_angle + np.pi) % (period) - np.pi
+
+    return best_shift_angle, max_corr
     
     # # Use blit=False since we're modifying artists
     # ani = animation.FuncAnimation(fig, update, frames=n_time, interval=1000/fps, blit=False)
