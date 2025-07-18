@@ -16,7 +16,8 @@ class GC_CANN:
         J0=5.0,
         num_hd=100,
         g = 1000,
-        adaptation=True  # Whether to use adaptation variable
+        adaptation=True,  # Whether to use adaptation variable
+        noise_strength=0.01
     ):
         self.n_cells = n_cells #number of neurons in ONE DIMENSION
         self.tau = tau
@@ -29,7 +30,9 @@ class GC_CANN:
         self.num_hd = num_hd
         self.g = g
         self.J0 = J0/g # max synaptic strength
+        self.m = mbar * tau / tau_v
         self.adaptation = adaptation
+        self.noise_strength = noise_strength
 
         #defining the feature space
         phi_x = np.linspace(0, 2*np.pi, self.n_cells + 1)
@@ -70,5 +73,54 @@ class GC_CANN:
         self.r = np.zeros((self.n_cells))
         self.I_ext = np.zeros((self.n_cells))
         #add self.centre and self.centreI
+
+
+    def derivative(self, state, t, GC_input=None): #GC_input is currently more of a placeholder
+        u = state[:self.n_cells**2].reshape(self.n_cells, self.n_cells)
+        v = state[self.n_cells**2:].reshape(self.n_cells, self.n_cells)
+        r_1 = u**2
+        r_2 = 1.0 + self.k * np.sum(r_1)
+        r = self.g * r_1 / r_2
+
+        I_excite = self.conn_matrix @ r.flatten() + self.noise_strength * np.random.randn(self.n_cells**2) #flattened for faster computation : self.noise_strength * np.random.randn(self.n_cells)
+        I_excite = I_excite.reshape(self.n_cells, self.n_cells)
+
+        # Compute external input at this time
+        if GC_input is not None:
+            x0, y0 = GC_input(t) #currently both have to be in the range of 0 to 2pi
+            dx = np.abs(self.x_grid.reshape(self.n_cells, self.n_cells) - x0)
+            dx = np.minimum(dx, 2*np.pi - dx)
+            dy = np.abs(self.y_grid.reshape(self.n_cells, self.n_cells) - y0)
+            dy = np.minimum(dy, 2*np.pi - dy)
+            dist2 = dx**2 + dy**2
+            I_ext = self.I_ext_mag * np.exp(-dist2 / (2 * self.sigma**2))
+        else:
+            I_ext = np.zeros((self.n_cells, self.n_cells))
+
+        du = (-u + I_excite + I_ext - v) / self.tau
+        dv = (-v + self.m * u) / self.tau_v
+        return np.concatenate((du.flatten(), dv.flatten()))
+
+    def simulate(self, duration=1000, GC_input=None, dt=1): #, loc=None, HDC_activity=None - will be used later for the HD CANN input
+        t = np.arange(0, duration, dt)
+        state = np.concatenate((np.maximum(self.u, 0).flatten(), self.v.flatten()))
+
+        self.I_ext = np.zeros((self.n_cells, self.n_cells)) #replace this with the transformed input from the HD CANN
+        
+        state_history = odeint(
+        self.derivative,
+        state,
+        t,
+        args=(GC_input,)
+        )
+
+        activity_history = state_history[:, :self.n_cells**2].reshape(-1, self.n_cells, self.n_cells)
+        adaptation_history = state_history[:, self.n_cells**2:].reshape(-1, self.n_cells, self.n_cells)
+        self.u = np.maximum(activity_history[-1], 0)
+        self.v = adaptation_history[-1]
+        return t, np.maximum(activity_history, 0), adaptation_history
+
+
+
 
 
