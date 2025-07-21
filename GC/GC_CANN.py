@@ -1,11 +1,12 @@
 import jax
+import jax.numpy as jnp
 import numpy as np
 from scipy.integrate import odeint
 
 class GC_CANN:
     def __init__(
         self,
-        n_cells=500,
+        n_cells=30, #runs veery slow with n_cells > 10, but can be increased to 100 or more
         tau=10.0,
         tau_v=100.0,
         k=1,
@@ -53,31 +54,31 @@ class GC_CANN:
 
 
     def make_connections(self):
-        @jax.vmap # parallel computation over the whole connectivity matrix rather than one by one
+        @jax.vmap
         def create_a_single_con(v):
             d = self.distance(v - self.value_grid)
-            W_exc = self.J0*np.exp(-0.5 * np.square(d / 2*self.sigma)) / (np.sqrt(2 * np.pi) * 2*self.sigma)
+            W_exc = self.J0 * jnp.exp(-0.5 * jnp.square(d / (2 * self.sigma))) / (jnp.sqrt(2 * jnp.pi) * 2 * self.sigma)
             return W_exc
         return create_a_single_con(self.value_grid)
 
     def distance(self, d):
-        d = np.mod(d, 2*np.pi)
+        d = jnp.mod(d, 2 * jnp.pi)
         delta_x = d[:, 0]
         delta_y = d[:, 1]
-        dis = np.sqrt(delta_x ** 2 + delta_y ** 2)
+        dis = jnp.sqrt(delta_x ** 2 + delta_y ** 2)
         return dis
     
     def reset(self):
-        self.v = np.zeros((self.n_cells))
-        self.u = np.zeros((self.n_cells))
-        self.r = np.zeros((self.n_cells))
-        self.I_ext = np.zeros((self.n_cells))
-        #add self.centre and self.centreI
+        self.v = np.zeros((self.n_cells, self.n_cells))
+        self.u = np.zeros((self.n_cells, self.n_cells))
+        self.r = np.zeros((self.n_cells, self.n_cells))
+        self.I_ext = np.zeros((self.n_cells, self.n_cells))
+        # add self.centre and self.centreI
 
 
     def derivative(self, state, t, GC_input=None): #GC_input is currently more of a placeholder
-        u = state[:self.n_cells**2].reshape(self.n_cells, self.n_cells)
-        v = state[self.n_cells**2:].reshape(self.n_cells, self.n_cells)
+        u = state[:self.n_cells*self.n_cells].reshape(self.n_cells, self.n_cells)
+        v = state[self.n_cells*self.n_cells:].reshape(self.n_cells, self.n_cells)
         r_1 = u**2
         r_2 = 1.0 + self.k * np.sum(r_1)
         r = self.g * r_1 / r_2
@@ -93,7 +94,7 @@ class GC_CANN:
             dy = np.abs(self.y_grid.reshape(self.n_cells, self.n_cells) - y0)
             dy = np.minimum(dy, 2*np.pi - dy)
             dist2 = dx**2 + dy**2
-            I_ext = self.I_ext_mag * np.exp(-dist2 / (2 * self.sigma**2))
+            I_ext = self.I_ext_mag * np.exp(-dist2 / (2 * self.sigma**2)) ###############################
         else:
             I_ext = np.zeros((self.n_cells, self.n_cells))
 
