@@ -4,7 +4,7 @@ import brainpy.math as bm
 import numpy as np
 import os
 
-class HD_CANN:
+class HD_CANN(bp.DynamicalSystem):
     def __init__(
         self,
         n_cells=100,
@@ -12,7 +12,7 @@ class HD_CANN:
         tau_v=100.0,
         k=1,
         alpha=4.0,
-        sigma=0.8,
+        sigma=0.4,
         mbar = 75.0,
         I_ext_mag=3.0,
         range_min = -bm.pi,
@@ -72,7 +72,7 @@ class HD_CANN:
         W_exc = self.alpha * bm.exp(-0.5 * bm.square(distance / self.sigma)) / (2 * bm.pi * self.sigma ** 2)
 
         #set the diagonal to 0 - avoiding self-connectivity
-        bm.fill_diagonal(W_exc, 0)
+        # bm.fill_diagonal(W_exc, 0)
 
         return W_exc
     
@@ -140,41 +140,51 @@ class HD_CANN:
         self.v.value = v
         self.r.value = bm.square(self.u) / (1.0 + self.k * bm.sum(bm.square(self.u)))  # Normalized activity with rescaled inhibition
 
-    # def derivative(self, state, t, HD): #replace actiivty with a concatenated or 2D array of activity -> u  and v
-    #     """
-    #     Compute the dynamics of the head direction cells at time t.
 
-    #     LATER ADD THE ANGULAR VELOCITY TERM!!!
+class GC_CANN(bp.DynamicalSystem):
+     def __init__(
+        self,
+        n_cells=30, #runs veery slow with n_cells > 10, but can be increased to 100 or more
+        tau=10.0,
+        tau_v=100.0,
+        k=1,
+        alpha=4.0,
+        sigma=0.25,
+        mbar = 75.0,
+        I_ext_mag=3.0,
+        J0=5.0,
+        num_hd=100,
+        g = 1000,
+        adaptation=True,  # Whether to use adaptation variable
+        noise_strength=0.01
+    ):
 
-    #     Parameters
-    #     ----------
-    #     activity : np.ndarray
-    #         Current activity of the head direction cells.
-    #     t : float
-    #         Current time step.
+        super(GC_CANN, self).__init__()
 
-    #     Returns
-    #     -------
-    #     np.ndarray
-    #         Updated activity of the head direction cells.
-    #     """
-    #     u = state[:self.n_cells] #not self. since the most recent is extracted in the simulate function
-    #     v = state[self.n_cells:]
-        
-    #     #apply activation function to the current activity
-    #     r_1 = u**2 #self.activation_function(u) 
-    #     r_2 = 1.0 + self.k * sum(r_1)  # Rescaled inhibition term
-    #     r = r_1 / r_2  # Normalized activity with rescaled inhibition
+        self.n_cells = n_cells #number of neurons in ONE DIMENSION
+        self.tau = tau
+        self.tau_v = tau_v
+        self.k = k # global inhibition variable like in HD CANN
+        self.alpha = alpha
+        self.sigma = sigma #half-width of the connection 
+        self.mbar = mbar
+        self.I_ext_mag = I_ext_mag
+        self.num_hd = num_hd
+        self.g = g
+        self.J0 = J0/g # max synaptic strength
+        self.m = mbar * tau / tau_v
+        self.adaptation = adaptation
+        self.noise_strength = noise_strength
 
-    #     # enforce non-negativity!!!!!!!!!!!!!!!
-
-    #     #calculate the excitatory input
-    #     I_excite = self.W_exc @ r 
-
-    #     if HD is not None:
-    #         HD_t = HD(t)
-    #         angle_diff = np.abs(self.theta - HD_t)
-    #         angle_diff = np.minimum(angle_diff, 2 * np.pi - angle_diff)
-    #         I_ext = self.I_ext_mag * np.exp(-angle_diff**2 / (2 * self.sigma ** 2))
-    #     else:
-    #         I_ext = np.zeros(self.n_cells)
+        #defining the feature space
+        phi_x = np.linspace(0, 2*np.pi, self.n_cells + 1)
+        self.x = phi_x[0:-1]
+        phi_y = np.linspace(0, 2*np.pi, self.n_cells + 1)
+        self.y = phi_y[0:-1]
+        x_grid, y_grid = np.meshgrid(self.x, self.y) #2D grid with each dimension spanning 0 to 2pi
+        self.x_grid = x_grid.flatten()
+        self.y_grid = y_grid.flatten()
+        self.value_grid = np.stack((self.x_grid, self.y_grid)).T #each neuron is assigned a point in the 2D grid
+        self.rho = n_cells**2 / (2 * np.pi)**2 #neuronal density
+        self.dxy = 1/self.rho # stimulus density
+        self.coor_transform = np.array([[1 , -1/np.sqrt(3)],[0, 2/np.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024

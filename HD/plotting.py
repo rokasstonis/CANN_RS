@@ -4,7 +4,7 @@ from scipy import stats
 import numpy as np
 import os
 from IPython.display import HTML
-from numba import jit
+# from numba import jit
 plt.rcParams['animation.embed_limit'] = 200.0  # value in MB
 
 def plot_hd_cann_results(
@@ -238,7 +238,7 @@ def interpolate_to_common_grid(curve, original_angles, common_angles):
     return f(common_angles)
 
 
-@jit
+# @jit
 def find_best_shift_interp(curve1, angles1, curve2, angles2, n_cells = 100, steps=360, period = 2 * np.pi):
     """
     Interpolates both curves to a common grid and finds the shift that maximizes
