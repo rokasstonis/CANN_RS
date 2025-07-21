@@ -49,13 +49,14 @@ class HD_CANN(bp.DynamicalSystem):
         # self.J0 = J0  # maximum connection value
 
         #define the feature space
-        self.theta = bm.linspace(self.range_min, self.range_max, self.n_cells+1)[0:-1]   # Head direction angles
+        self.theta = bm.linspace(self.range_min, self.range_max, self.n_cells+1)[0:-1]   # Head direction angles, sliced for removing duplicates @ the boundaries
 
         #initialize connectivity matrix
         W_exc = self.make_connections()
         self.conn_fft = bm.fft.fft(W_exc)  # FFT of the connectivity matrix for efficient computation
 
-        self.reset_network()#################
+        self.reset_network()
+        self.integral = bp.odeint(method="exp_euler", f=self.derivative)
 
     def make_connections(self):
         """
@@ -72,7 +73,7 @@ class HD_CANN(bp.DynamicalSystem):
         W_exc = self.alpha * bm.exp(-0.5 * bm.square(distance / self.sigma)) / (2 * bm.pi * self.sigma ** 2)
 
         #set the diagonal to 0 - avoiding self-connectivity
-        # bm.fill_diagonal(W_exc, 0)
+        W_exc = bm.where(bm.eye(self.n_cells, dtype=bool), 0, W_exc)
 
         return W_exc
     
@@ -142,7 +143,7 @@ class HD_CANN(bp.DynamicalSystem):
 
 
 class GC_CANN(bp.DynamicalSystem):
-     def __init__(
+    def __init__(
         self,
         n_cells=30, #runs veery slow with n_cells > 10, but can be increased to 100 or more
         tau=10.0,
@@ -152,11 +153,12 @@ class GC_CANN(bp.DynamicalSystem):
         sigma=0.25,
         mbar = 75.0,
         I_ext_mag=3.0,
-        J0=5.0,
         num_hd=100,
         g = 1000,
         adaptation=True,  # Whether to use adaptation variable
-        noise_strength=0.01
+        noise_strength=0.01,
+        range_min = -bm.pi,
+        range_max = bm.pi,
     ):
 
         super(GC_CANN, self).__init__()
@@ -166,25 +168,141 @@ class GC_CANN(bp.DynamicalSystem):
         self.tau_v = tau_v
         self.k = k # global inhibition variable like in HD CANN
         self.alpha = alpha
-        self.sigma = sigma #half-width of the connection 
+        self.sigma = sigma #half-width of the connection, CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
         self.mbar = mbar
         self.I_ext_mag = I_ext_mag
         self.num_hd = num_hd
         self.g = g
-        self.J0 = J0/g # max synaptic strength
+        self.alpha = alpha / g # max synaptic strength
         self.m = mbar * tau / tau_v
         self.adaptation = adaptation
         self.noise_strength = noise_strength
+        self.range_max = range_max  # Maximum value of the feature space
+        self.range_min = range_min  # Minimum value of the feature space
+        self.feature_range = range_max - range_min
 
         #defining the feature space
-        phi_x = np.linspace(0, 2*np.pi, self.n_cells + 1)
-        self.x = phi_x[0:-1]
-        phi_y = np.linspace(0, 2*np.pi, self.n_cells + 1)
-        self.y = phi_y[0:-1]
-        x_grid, y_grid = np.meshgrid(self.x, self.y) #2D grid with each dimension spanning 0 to 2pi
+        phi_x = bm.linspace(self.range_min, self.range_max, self.n_cells + 1)
+        self.theta_x = phi_x[0:-1]
+        phi_y = phi_x #in this version, the grid cell model is only for a square grid, so y is the same as x
+        self.theta_y = phi_y[0:-1]
+        x_grid, y_grid = bm.meshgrid(self.theta_x, self.theta_y) #2D grid with each dimension spanning 0 to 2pi
         self.x_grid = x_grid.flatten()
         self.y_grid = y_grid.flatten()
-        self.value_grid = np.stack((self.x_grid, self.y_grid)).T #each neuron is assigned a point in the 2D grid
-        self.rho = n_cells**2 / (2 * np.pi)**2 #neuronal density
+        self.value_grid = bm.stack((self.x_grid, self.y_grid)).T #each neuron is assigned a point in the 2D grid
+        self.rho = self.n_cells / (self.feature_range * self.feature_range) #n_cells**2 / (2 * np.pi)**2 #neuronal density
         self.dxy = 1/self.rho # stimulus density
         self.coor_transform = np.array([[1 , -1/np.sqrt(3)],[0, 2/np.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024
+
+
+        self.conn_mtx = self.make_connections() 
+        self.reset_network()
+
+        self.integral = bp.odeint(method="exp_euler", f=self.derivative)
+    
+
+    @property
+    def derivative(self):
+        du = lambda u, t, I_recurrent: (-u + I_recurrent + self.input - self.v )/ self.tau #input is NOT TOTAL, it includes the external input and the excitatory input from other cells + noise ######
+        dv = lambda v, t: (-v + self.m * self.u) / self.tau_v  
+        return bp.JointEq([du, dv])
+
+    def circle_period(self, d):
+        '''
+        Adjusts the input to be within the range of -pi to pi.
+        '''
+        d = bm.where(d > bm.pi, d - 2 * bm.pi, d)
+        d = bm.where(d < -bm.pi, d + 2 * bm.pi, d)
+
+        return d
+
+    def dist(self, d):
+        d = self.circle_period(d)
+        delta_x = d[:,0] + d[:,1]/2 #for hexagonal grid, the x coordinate is adjusted by the y coordinate
+        delta_y = d[:,1] * bm.sqrt(3)/2 # for hexagonal grid, the y coordinate is adjusted by the x coordinate
+        # delta_x = d[:, 0]
+        # delta_y = d[:, 1]
+        distance = bm.sqrt(delta_x ** 2 + delta_y ** 2)
+        return distance
+    
+    def make_connections(self):
+        @jax.vmap
+        def create_a_single_con(v):
+            d = self.distance(v - self.value_grid)
+            W_exc = self.alpha * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
+            return W_exc
+        return create_a_single_con(self.value_grid)
+
+    def pos_to_phase(self, loc):
+        '''
+        Convert the position to the phase in the feature space.
+        loc: np.ndarray, shape (2,) - the location of the animal in the environment (at a single point)
+        Ji et al., 2024: To account for the hexagonal firing fields of grid cells, a mapping function is 
+        applied to transform between the location in the physical space and the location in the phase space. 
+        The mapping takes two steps: first, the transformation matrix projects onto two axes that are sixty degrees apart; 
+        second, the modulo operation is applied to convert the transformed coordinate into a phase coordinate. 
+        This means when the animal runs into a location away from the current location, the two locations can be wrapped to similar phases in the phase space.
+
+        '''
+        # loc = bm.array(loc)
+        # loc = bm.dot(self.coor_transform, loc)
+        phase = bm.matmul(self.coor_transform, loc)  # convert the position to the coordinates on the hexagonal grid
+        phase_x = bm.mod(phase[0], 2 * bm.pi) - bm.pi
+        phase_y = bm.mod(phase[1], 2 * bm.pi) - bm.pi
+        Phase = bm.array([phase_x, phase_y])
+        return Phase
+
+    def get_input_from_conjunctive_GCs(self, loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth=bm.pi/4):
+        '''
+        Get the input from conjunctive GCs based on the location, head direction cell activity, theta modulation, and phase offset.
+        loc: np.ndarray, shape (2,) - the location of the animal in the environment (at a single point)
+        HDC_activity: np.ndarray, shape (n_cells,) - the activity of the head direction cells
+        ThetaModulation: np.ndarray, shape (n_cells,) - the theta modulation of the conjunctive GCs
+        PhaseOffset: np.ndarray, shape (n_cells,) - the phase offset of the conjunctive GCs
+        HD_truth: float - the ground truth head direction (default: pi/4)
+        '''
+        
+        # each head-direction cell corresponds to a group of Conjunctive grid cells, which in turn projects to pure grid cells with assymetric connections determined by offset(hd)
+        hd = bm.linspace(self.range_min, self.range_max, self.num_hd)
+        #lag vector based on HD_truth (current HD) and Phase_Offset (how much input is shifted along movement direction)
+        lag_vector = -bm.array([bm.cos(HD_truth), bm.sin(HD_truth)]) * PhaseOffset*1.2 #lag vector is in the direction of the movement, so it is negative
+        offset = bm.array([bm.cos(hd), bm.sin(hd)]) * PhaseOffset + lag_vector.reshape(-1, 1)  # offset is the lag vector projected onto the head direction cells
+
+        #find the ideal phase centers and calculate the input from conjunctive GCs
+        self.center_conjGCs = self.pos_to_phase(loc.reshape([-1,1]) + offset.reshape(-1, self.num_hd))
+
+        #calculate the input from conjunctive GCs
+        input = bm.zeros((self.num_hd, self.n_cells))
+        for i in range(self.num_hd):
+            d = self.dist(bm.asarray(self.center_conjGCs[:,i]) - self.value_grid)
+            input[i] = self.I_ext_mag * bm.exp(-0.25 * bm.square(d / self.sigma))
+
+        #filter the lower activity HDCs and ensure that the influence of each head-direction cell is proportional to its activity, but the total influence remains constant
+        max_hd = bm.max(HDC_activity)
+        hd_weight = bm.where(HDC_activity>max_hd/3, HDC_activity, 0)
+        hd_weight = hd_weight/bm.sum(hd_weight)
+
+        I_total_hd = bm.matmul(input.transpose(), hd_weight).reshape(-1,) * ThetaModulation
+        return I_total_hd
+
+
+    def reset_network(self):
+        self.r = bm.Variable(bm.zeros(self.num))
+        self.u = bm.Variable(bm.zeros(self.num))
+        self.v = bm.Variable(bm.zeros(self.num))
+        self.input = bm.Variable(bm.zeros(self.num))
+
+    def simulate(self, loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth=bm.pi/4):
+        #in this model the input comes from the conjunctive GCs that receive position, HD and theta modulation inputs.
+        self.input = self.get_input_from_conjunctive_GCs(loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth)
+        
+        I_recurrent = bm.matmul(self.conn_mtx, self.r) + 0.01 * bm.random.randn((self.num))
+
+        u,v = self.integral(self.u, self.v, bp.share("t"), I_recurrent, bm.dt)
+        self.u.value = bm.where(u > 0, u, 0)
+        self.v.value = v
+        r1 = bm.square(self.u)
+        r2 = 1.0 + self.k * bm.sum(r1)
+        self.r.value = self.g*r1 / r2
+    
+    
