@@ -127,7 +127,7 @@ class HD_CANN(bp.DynamicalSystem):
         angle_diff = bm.minimum(angle_diff, 2 * bm.pi - angle_diff)
         return self.I_ext_mag * bm.exp(-angle_diff**2 / (2 * self.sigma ** 2))
     
-    def simulate(self, HD, ThetaInput):
+    def update(self, HD, ThetaInput):
 
         #Calculating the synaptic input for each cell in the matrix
         I_ext = ThetaInput * self.map_I_ext(HD) #####add the ThetaInput to the external input
@@ -149,7 +149,7 @@ class GC_CANN(bp.DynamicalSystem):
         tau=10.0,
         tau_v=100.0,
         k=1,
-        alpha=4.0,
+        alpha=5.0,
         sigma=0.25,
         mbar = 75.0,
         I_ext_mag=3.0,
@@ -167,7 +167,7 @@ class GC_CANN(bp.DynamicalSystem):
         self.tau = tau
         self.tau_v = tau_v
         self.k = k # global inhibition variable like in HD CANN
-        self.alpha = alpha
+        self.alpha = alpha #equivalent to J0 in ZJ code
         self.sigma = sigma #half-width of the connection, CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
         self.mbar = mbar
         self.I_ext_mag = I_ext_mag
@@ -193,7 +193,7 @@ class GC_CANN(bp.DynamicalSystem):
         self.rho = self.n_cells / (self.feature_range * self.feature_range) #n_cells**2 / (2 * np.pi)**2 #neuronal density
         self.dxy = 1/self.rho # stimulus density
         self.coor_transform = np.array([[1 , -1/np.sqrt(3)],[0, 2/np.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024
-
+        ##############convert to the hexagonal grid!!!!!!!!!!!!!!!
 
         self.conn_mtx = self.make_connections() 
         self.reset_network()
@@ -284,7 +284,20 @@ class GC_CANN(bp.DynamicalSystem):
 
         I_total_hd = bm.matmul(input.transpose(), hd_weight).reshape(-1,) * ThetaModulation
         return I_total_hd
+    
+    def get_bump(self, loc):
+        exppos_x = bm.exp(1j * self.x_grid)
+        exppos_y = bm.exp(1j * self.y_grid)
+        r = bm.where(self.r > bm.max(self.r) * 0.1, self.r, 0)
+        
+        centre_phase = bm.zeros(2,)
+        centre_phase[0] = bm.angle(bm.sum(exppos_x * r))  # x coordinate of the bump
+        centre_phase[1] = bm.angle(bm.sum(exppos_y * r))  # y coordinate of the bump
 
+        centre_pos = bm.zeros(2,)
+        centre_pos = bm.matmul(np.linalg.inv(self.coor_transform), centre_phase)  # convert the phase to the coordinates on the hexagonal grid
+
+        
 
     def reset_network(self):
         self.r = bm.Variable(bm.zeros(self.num))
@@ -292,7 +305,7 @@ class GC_CANN(bp.DynamicalSystem):
         self.v = bm.Variable(bm.zeros(self.num))
         self.input = bm.Variable(bm.zeros(self.num))
 
-    def simulate(self, loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth=bm.pi/4):
+    def update(self, loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth=bm.pi/4):
         #in this model the input comes from the conjunctive GCs that receive position, HD and theta modulation inputs.
         self.input = self.get_input_from_conjunctive_GCs(loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth)
         
@@ -303,6 +316,6 @@ class GC_CANN(bp.DynamicalSystem):
         self.v.value = v
         r1 = bm.square(self.u)
         r2 = 1.0 + self.k * bm.sum(r1)
-        self.r.value = self.g*r1 / r2
+        self.r.value = self.g*r1 / r2 #activity of the cells ~membrane potential, but normalized by the global inhibition term to ensure that the activity is bounded and does not diverge
     
     
