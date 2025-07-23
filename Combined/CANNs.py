@@ -229,10 +229,10 @@ class GC_CANN(bp.DynamicalSystem):
         self.x_grid = x_grid.flatten()
         self.y_grid = y_grid.flatten()
         self.value_grid = bm.stack((self.x_grid, self.y_grid)).T #each neuron is assigned a point in the 2D grid
-        self.value_bump = self.value_grid * 4
+        self.value_bump = self.value_grid 
         self.rho = self.n_cells / (self.feature_range * self.feature_range) #n_cells**2 / (2 * np.pi)**2 #neuronal density
         self.dxy = 1/self.rho # stimulus density
-        self.coor_transform = bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024
+        self.coor_transform = bm.array([[1, 0], [0, 1]]) #bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024
         self.coor_transform_inv = bm.linalg.inv(self.coor_transform)  # Inverse transform matrix
 
         self.conn_mtx = self.make_connections() 
@@ -293,7 +293,7 @@ class GC_CANN(bp.DynamicalSystem):
         '''
         # loc = bm.array(loc)
         # loc = bm.dot(self.coor_transform, loc)
-        phase = bm.matmul(self.coor_transform, loc*1)  # convert the position to the coordinates on the hexagonal grid - 1 for later finding where the ratio should be
+        phase = bm.matmul(self.coor_transform, loc*1)+ bm.pi  # convert the position to the coordinates on the hexagonal grid - 1 for later finding where the ratio should be
         phase_x = bm.mod(phase[0], 2 * bm.pi) - bm.pi
         phase_y = bm.mod(phase[1], 2 * bm.pi) - bm.pi
         Phase = bm.array([phase_x, phase_y])
