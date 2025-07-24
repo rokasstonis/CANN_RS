@@ -17,7 +17,8 @@ class HD_CANN(bp.DynamicalSystem):
         I_ext_mag=3.0,
         range_min = -bm.pi,
         range_max = bm.pi,
-        adaptation=True  # Whether to use adaptation variable
+        adaptation=True,  # Whether to use adaptation variable
+        noise_strength=0.01
     ):
         """
         Initialize the Head Direction Cell model with specified parameters.
@@ -46,6 +47,7 @@ class HD_CANN(bp.DynamicalSystem):
         self.adaptation = adaptation
         self.range_max = range_max  # Maximum value of the feature space
         self.range_min = range_min  # Maximum value of the feature space
+        self.noise_strength = noise_strength
         self.feature_range = range_max - range_min  # Range of the feature space  
         # self.J0 = J0  # maximum connection value
 
@@ -170,7 +172,7 @@ class HD_CANN(bp.DynamicalSystem):
         I_ext = ThetaInput * self.input_HD(HD) #####add the ThetaInput to the external input
         r_fft = bm.fft.fft(self.r)
         I_recurrent = bm.real(bm.fft.ifft(r_fft * self.conn_fft))  # Recurrent input from other cells
-        I_total = I_ext + I_recurrent + bm.random.randn(self.n_cells)*0.01
+        I_total = I_ext + I_recurrent + bm.random.randn(self.n_cells)*self.noise_strength  
 
         # Simulate the dynamics
         u, v = self.integral(self.u, self.v, bp.share.load("t"), I_total, bm.dt)
@@ -216,6 +218,7 @@ class GC_CANN(bp.DynamicalSystem):
         self.m = mbar * tau / tau_v
         self.adaptation = adaptation
         self.noise_strength = noise_strength
+        self.Lambda = (bm.pi*2)/1
         self.range_max = range_max  # Maximum value of the feature space
         self.range_min = range_min  # Minimum value of the feature space
         self.feature_range = range_max - range_min
@@ -228,12 +231,22 @@ class GC_CANN(bp.DynamicalSystem):
         x_grid, y_grid = bm.meshgrid(self.theta_x, self.theta_y) #2D grid with each dimension spanning 0 to 2pi
         self.x_grid = x_grid.flatten()
         self.y_grid = y_grid.flatten()
-        self.value_grid = bm.stack((self.x_grid, self.y_grid)).T #each neuron is assigned a point in the 2D grid
-        self.value_bump = self.value_grid 
+        self.value_grid = bm.stack([self.x_grid, self.y_grid]).T #each neuron is assigned a point in the 2D grid
+        self.value_bump = self.value_grid *4
         self.rho = self.n_cells / (self.feature_range * self.feature_range) #n_cells**2 / (2 * np.pi)**2 #neuronal density
         self.dxy = 1/self.rho # stimulus density
-        self.coor_transform = bm.array([[1, 0], [0, 1]]) #bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024
+        self.coor_transform = bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024bm.array([[1, 0], [0, 1]]) #
         self.coor_transform_inv = bm.linalg.inv(self.coor_transform)  # Inverse transform matrix
+
+        N_c = 8
+        Candidate_center = bm.zeros([N_c,N_c,2])
+
+        for ni in range(N_c):
+            for nj in range(N_c):
+                Candidate_center[ni,nj,0] = (-2+ni)*self.Lambda + (-2+nj)*self.Lambda/2
+                Candidate_center[ni,nj,1] = (-2+nj)*self.Lambda * bm.sqrt(3)/2
+        self.Candidate_center = Candidate_center.reshape([N_c**2,2])
+
 
         self.conn_mtx = self.make_connections() 
 
@@ -241,7 +254,8 @@ class GC_CANN(bp.DynamicalSystem):
         self.u = bm.Variable(bm.zeros(self.n_cells))
         self.v = bm.Variable(bm.zeros(self.n_cells))
         self.input = bm.Variable(bm.zeros(self.n_cells))
-        self.centre = bm.Variable(bm.zeros(2))  # Center of the activity bump in the feature space
+        self.bump = bm.Variable(bm.zeros(self.n_cells))
+        # self.centre = bm.Variable(bm.zeros(2))  # Center of the activity bump in the feature space
         self.centre_phase = bm.Variable(bm.zeros(2))  # Center of the activity bump in the phase space
         self.centre_pos = bm.Variable(bm.zeros(2))  # Center of the activity bump in the phase space
 
@@ -263,14 +277,22 @@ class GC_CANN(bp.DynamicalSystem):
 
         return d
 
+    # def dist(self, d):
+    #     d = self.circle_period(d)
+    #     delta_x = d[:,0] + d[:,1]/2 #for hexagonal grid, the x coordinate is adjusted by the y coordinate
+    #     delta_y = d[:,1] * bm.sqrt(3)/2 # for hexagonal grid, the y coordinate is adjusted by the x coordinate
+    #     # delta_x = d[:, 0]
+    #     # delta_y = d[:, 1]
+    #     distance = bm.sqrt(delta_x ** 2 + delta_y ** 2)
+    #     return distance
+
     def dist(self, d):
         d = self.circle_period(d)
-        delta_x = d[:,0] + d[:,1]/2 #for hexagonal grid, the x coordinate is adjusted by the y coordinate
-        delta_y = d[:,1] * bm.sqrt(3)/2 # for hexagonal grid, the y coordinate is adjusted by the x coordinate
-        # delta_x = d[:, 0]
-        # delta_y = d[:, 1]
-        distance = bm.sqrt(delta_x ** 2 + delta_y ** 2)
-        return distance
+        dis = bm.matmul(self.coor_transform_inv, bm.transpose(d)).T
+        delta_x = d[:, 0]
+        delta_y = d[:, 1]
+        dis = bm.sqrt(delta_x ** 2 + delta_y ** 2)
+        return dis
     
     def make_connections(self):
         @jax.vmap
@@ -335,7 +357,7 @@ class GC_CANN(bp.DynamicalSystem):
         I_total_hd = bm.matmul(input.transpose(), hd_weight).reshape(-1,) * ThetaModulation
         return I_total_hd
     
-    def get_centre(self):
+    def get_centre(self, loc):
         exppos_x = bm.exp(1j * self.x_grid)
         exppos_y = bm.exp(1j * self.y_grid)
         r = bm.where(self.r > bm.max(self.r) * 0.1, self.r, 0)
@@ -348,19 +370,33 @@ class GC_CANN(bp.DynamicalSystem):
         centre_phase= bm.array([bm.angle(bm.sum(exppos_x * r)), bm.angle(bm.sum(exppos_y * r))])    # (modified) Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
         self.centre_phase.value = centre_phase                                                      # (modified) Updates population activity centre                                                                    
 
-        # centre_pos = bm.zeros(2)                                                                  # Initialise array to store population vector centre
+        centre_pos = bm.zeros(2)                                                                  # Initialise array to store population vector centre
         centre_pos = bm.matmul(self.coor_transform_inv, centre_phase) / 1
-        self.centre_pos.value = centre_pos
+        Candidate_center = self.Candidate_center + centre_pos
+        distances = bm.linalg.norm(Candidate_center - loc, axis=1)
+
+        # 找到最小距离的点的索引
+        closest_index = bm.argmin(distances)
+
+        # 找到最近的点
+        self.centre_pos = Candidate_center[closest_index]
+        self.centre_pos.value = centre_phase
 
         # centre_phase_ext= bm.array([bm.angle(bm.sum(exppos_x * self.input)), bm.angle(bm.sum(exppos_y * self.input))])    # (modified) Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
         # self.centre_I.value = centre_phase_ext                               # (modified) Updates population activity centre
 
 
-        self.centre[0] = bm.angle(bm.sum(exppos_x * r))                                             # Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
-        self.centre[1] = bm.angle(bm.sum(exppos_y * r))   
+        # self.centre[0] = bm.angle(bm.sum(exppos_x * r))                                             # Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
+        # self.centre[1] = bm.angle(bm.sum(exppos_y * r))   
 
         # centre_pos = bm.zeros(2,)
         # centre_pos = bm.matmul(, centre_phase)  # convert the phase to the coordinates on the hexagonal grid
+
+        d = bm.asarray(self.centre_pos) - self.value_bump
+        delta_x = d[:, 0]
+        delta_y = d[:, 1]
+        dis = bm.sqrt(delta_x ** 2 + delta_y ** 2)
+        self.bump = self.I_ext_mag * bm.exp(-bm.square(dis / self.sigma))
 
     def reset_state(self):
         self.r = bm.Variable(bm.zeros(self.n_cells))
@@ -370,12 +406,12 @@ class GC_CANN(bp.DynamicalSystem):
 
     def update(self, loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth=bm.pi/4):
         #in this model the input comes from the conjunctive GCs that receive position, HD and theta modulation inputs.
-        
+        self.get_centre(loc)
+
         I_conjunctive = self.get_input_from_conjunctive_GCs(loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth)
         self.input = I_conjunctive
 
-
-        I_recurrent = bm.matmul(self.conn_mtx, self.r) + 0.01 * bm.random.randn((self.n_cells))  # Recurrent input from other cells, with some noise
+        I_recurrent = bm.matmul(self.conn_mtx, self.r) + self.noise_strength * bm.random.randn((self.n_cells))  # Recurrent input from other cells, with some noise
 
         u,v = self.integral(self.u, self.v, bp.share["t"], I_recurrent, bm.dt)
         self.u.value = bm.where(u > 0, u, 0)
@@ -385,6 +421,48 @@ class GC_CANN(bp.DynamicalSystem):
         self.r.value = self.g*r1 / r2 #activity of the cells ~membrane potential, but normalized by the global inhibition term to ensure that the activity is bounded and does not diverge
     
 
-        self.get_centre()  # get the center of the bump in the feature space
+          # get the center of the bump in the feature space
+
+class PC_CANN(bp.DynamicalSystem):
+    def __init__(
+        self,
+        n_cells=100,
+        tau=10.0,
+        tau_v=100.0,
+        k=1,
+        alpha=4.0,
+        sigma=0.4,
+        mbar = 75.0,
+        I_ext_mag=3.0,
+        range_min = -bm.pi,
+        range_max = bm.pi
+    ):
+        super(PC_CANN, self).__init__()
+
+        self.n_cells = n_cells
+        self.tau = tau
+        self.tau_v = tau_v
+        self.k = k
+        self.alpha = alpha / n_cells * 20 
+        self.sigma = sigma # CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
+        self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
+        self.I_ext_mag = I_ext_mag
+        self.range_max = range_max  # Maximum value of the feature space
+        self.range_min = range_min  # Minimum value of the feature space
+        self.feature_range = range_max - range_min  # Range of the feature space  
+
+        #define the feature space
+        theta1 = bm.linspace(range_min, range_max, n_cells+1)
+        self.theta = theta1[0:-1]   # Head direction angles, sliced for removing duplicates @ the boundaries
+
+        #initialize connectivity matrix
+        W_exc = self.make_connections()
+        self.conn_fft = bm.fft.fft(W_exc)  # FFT of the connectivity matrix for efficient computation
+
+        #initialize state variables
+        self.r = bm.Variable(bm.zeros(n_cells))
+        self.u = bm.Variable(bm.zeros(n_cells))  # head direction cell
+        self.v = bm.Variable(bm.zeros(n_cells))
+        self.input = bm.Variable(bm.zeros(n_cells))
 
     
