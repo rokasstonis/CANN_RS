@@ -427,42 +427,97 @@ class PC_CANN(bp.DynamicalSystem):
     def __init__(
         self,
         n_cells=100,
-        tau=10.0,
-        tau_v=100.0,
-        k=1,
+        env_min=-bm.pi,
+        env_max=bm.pi,
+        Grid_type='Hexagonal',  # 'Rectangle' or 'Hexagonal'
+        # tau=10.0,
+        # tau_v=100.0,
+        # k=1,
         alpha=4.0,
-        sigma=0.4,
-        mbar = 75.0,
-        I_ext_mag=3.0,
-        range_min = -bm.pi,
-        range_max = bm.pi
+        # sigma=0.4,
+        # mbar = 75.0,
+        # I_ext_mag=3.0,
+        # range_min = -bm.pi,
+        # range_max = bm.pi
     ):
         super(PC_CANN, self).__init__()
 
-        self.n_cells = n_cells
-        self.tau = tau
-        self.tau_v = tau_v
-        self.k = k
-        self.alpha = alpha / n_cells * 20 
-        self.sigma = sigma # CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
-        self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
-        self.I_ext_mag = I_ext_mag
-        self.range_max = range_max  # Maximum value of the feature space
-        self.range_min = range_min  # Minimum value of the feature space
-        self.feature_range = range_max - range_min  # Range of the feature space  
+        self.n_cells = n_cells #number of cells in one dimension, so the total number of cells is n_cells**2
+        self.env_min = env_min
+        self.env_max = env_max
+        # self.tau = tau
+        # self.tau_v = tau_v
+        # self.k = k
+        self.alpha = alpha / 1
+        # self.sigma = sigma # CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
+        # self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
+        # self.I_ext_mag = I_ext_mag
+        # self.range_max = range_max  # Maximum value of the feature space
+        # self.range_min = range_min  # Minimum value of the feature space
+        # self.feature_range = range_max - range_min  # Range of the feature space  
 
-        #define the feature space
-        theta1 = bm.linspace(range_min, range_max, n_cells+1)
-        self.theta = theta1[0:-1]   # Head direction angles, sliced for removing duplicates @ the boundaries
+        # #define the feature space
+        # theta1 = bm.linspace(range_min, range_max, n_cells+1)
+        # self.theta = theta1[0:-1]   # Head direction angles, sliced for removing duplicates @ the boundaries
 
-        #initialize connectivity matrix
-        W_exc = self.make_connections()
-        self.conn_fft = bm.fft.fft(W_exc)  # FFT of the connectivity matrix for efficient computation
+        # #initialize connectivity matrix
+        # W_exc = self.make_connections()
+        # self.conn_fft = bm.fft.fft(W_exc)  # FFT of the connectivity matrix for efficient computation
 
+        # #initialize state variables
+        # self.r = bm.Variable(bm.zeros(n_cells))
+        # self.u = bm.Variable(bm.zeros(n_cells))  # head direction cell
+        # self.v = bm.Variable(bm.zeros(n_cells))
+        # self.input = bm.Variable(bm.zeros(n_cells))
+
+        #defining the feature space
+        self.x_range = self.env_max - self.env_min
+        self.x = bm.linspace(self.env_min, self.env_max, self.n_cells + 1)[:-1]  # x coordinates of the cells
+        self.y = self.x  # y coordinates of the cells, same as x for square grid
+        
+
+        x_grid, y_grid = bm.meshgrid(self.x, self.y)  # 2D grid with each dimension spanning env_min to env_max
+        self.x_grid = x_grid.flatten()
+        self.y_grid = y_grid.flatten()
+        self.value_grid = bm.stack([self.x_grid, self.y_grid]).T # (n_cells, 2) - contains the x and y coords in the 2D feature space for each cell
+
+        #============== Coordinate Transform Matrix ===========         Copied from GCs. Placeholder for now. May not be necessary.
+        if Grid_type == 'Hexagonal':
+            self.coor_transform = bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]])     # Transformation matrix for converting spatial coordinates to hexagonal grid coordinates
+            self.coor_transform_inv= np.linalg.inv(self.coor_transform)                 # Inverse of the transformation matrix
+
+    
+        if Grid_type == 'Rectangular':
+            self.coor_transform = bm.array([[1, 0], [0, 1]])                            # No transformation applied. Grid cells encode spatial locations directly
+            self.coor_transform_inv= self.coor_transform                                # Inverse of the transformation matrix, not actually inverted here, but defined so that operations can be performed without checking the grid type
+
+        self.conn_mtx= self.make_connections()  # Create the connectivity matrix for the place cells
+        self.conn_mtx_copy = self.conn_mtx.copy()  # Copy of the connectivity matrix for later use
+
+        #calcualte the phase input into the PCs across different grid modules: the grid spacing, orientation (translation) and phase offset have to be changing across modules
+        #setup stdp update rule for the connections between the conjunctive GCs and the place cells
+        #update the ~membrane potential and adpatation variables across time steps and convert it into the firing rate
         #initialize state variables
-        self.r = bm.Variable(bm.zeros(n_cells))
-        self.u = bm.Variable(bm.zeros(n_cells))  # head direction cell
-        self.v = bm.Variable(bm.zeros(n_cells))
-        self.input = bm.Variable(bm.zeros(n_cells))
+
+    
+    def make_connections(self):
+        """
+        Create the connectivity matrix for the place cells where the connectivity is based on Gaussian functions for excitatory connections only.
+        The function is identical to the one used to set the excitatory connection matrix in the GC_CANN class.
+        """
+        @jax.vmap
+        def create_a_single_con(v):
+            d = self.dist_lin(v - self.value_grid)
+            W_exc = self.alpha * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
+            return W_exc
+        return create_a_single_con(self.value_grid)
+
+    def dist_lin(self, d):
+        # d = self.circle_period(d)
+        # dis = bm.matmul(self.coor_transform_inv, bm.transpose(d)).T
+        delta_x = d[:, 0]
+        delta_y = d[:, 1]
+        dis = bm.sqrt(delta_x ** 2 + delta_y ** 2)
+        return dis
 
     
