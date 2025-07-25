@@ -536,9 +536,13 @@ class PC_CANN(bp.DynamicalSystem):
         return dis
 
     def update_conn_STDP(self,
-                         pre,
-                         post,
-                         ....)
+                         pre_r,
+                         post_r,
+                         tau_STDP_pre = 50,
+                         tau_STDP_post = 50,
+                         learning_rate = 0.01,
+                         J_max = 1.0,
+                         scaled_learning_rate = True):
         """
         Update the connectivity matrix using STDP rule.
         Parameters
@@ -547,50 +551,56 @@ class PC_CANN(bp.DynamicalSystem):
             Pre-synaptic activity.
         post : np.ndarray
             Post-synaptic activity.
+        tau_STDP_pre : float
+            Time constant for pre-synaptic trace decay (default: 50).
+        tau_STDP_post : float
+            Time constant for post-synaptic trace decay (default: 50).
+        learning_rate : float
+            Learning rate for weight updates (default: 0.01).
+        J_max : float
+            Maximum weight value (default: 1.0).
+        scaled_learning_rate : bool
+            Whether to scale learning rates based on current weights (default: True).
         """
         # Exponential decay of traces with new activity in discrete time steps
         # τ_pre * d(trace_pre)/dt = -trace_pre + spike_pre(t)
         # τ_post * d(trace_post)/dt = -trace_post + spike_post(t)
 
-        self.pre_r_avg.value += (pre - self.pre_r_avg.value)(1 / tau_STDP_pre) * self.pre_r_avg.value
-        self.post_r_avg.value += (post - self.post_r_avg.value)(1 / tau_STDP_post) * self.post_r_avg.value
+        self.pre_r_avg.value += (pre_r - self.pre_r_avg.value)(1 / tau_STDP_pre) * self.pre_r_avg.value
+        self.post_r_avg.value += (post_r - self.post_r_avg.value)(1 / tau_STDP_post) * self.post_r_avg.value
 
         # Compute LTP and LTD terms
         # LTP: pre-synaptic trace × current post-synaptic activity
-        ltp_term = bm.outer(self.pre_r_avg.value, post)
-        # LTD: current pre-synaptic activity × post-synaptic trace  
-        ltd_term = bm.outer(pre, self.post_r_avg.value)
+        ltp_term = bm.outer(self.pre_r_avg.value, post_r)
+        # LTD: current pre-synaptic activity × post-synaptic trace
+        ltd_term = bm.outer(pre_r, self.post_r_avg.value)
 
-    #it's a good idea to average them here but try first wothout
-        dw = A_plus*bm.outer(self.pre_r_avg.value, post) - A_minus*bm.outer(self.post_r_avg.value, pre) #A_plus and A_minus are the learning rates for the STDP rule
+        if scaled_learning_rate:
+        # Weight-dependent learning rates (prevents runaway weights)
+            A_plus = A_plus * (1 - self.conn_mtx / J_max)**2  # decays as w approaches J_max
+            A_minus = A_minus  # or could also be weight-dependent
+        
+        # weight change
+        dW = learning_rate * (A_plus * ltp_term - A_minus * ltd_term)
 
-    #check for alternatives to ltp and ltd terms...
-
-        #     pre_avgr.value += (1 / tau_STDP_pre) * (pre.r.value - pre_avgr.value)
-        # post_avgr.value += (1 / tau_STDP_post) * (post.r.value - post_avgr.value)
-
-        # #-------- Update Weights
-        # ltp_term = bm.outer(pre_avgr.value, post.r.value)  # Pre-synaptic trace
-        # ltd_term = bm.outer(pre.r.value, post_avgr.value)  # Post-synaptic trace
-
-                            # # ltp_term = bm.outer(pre.r.value, post.r.value)  # Pre-synaptic trace
-                            # # ltd_term = bm.outer(pre_avgr.value, post_avgr.value)  # Post-synaptic trace
-
-        # # w = pre_post_conn_mat.value
-        # # A_plus  = rLTP * (1 - w / J_max)**2       # decays to 0 as w→J_max
-        # # # A_minus = rLTD * (w / J_max)**0.5           # grows with w
-
-        # # A_minus= rLTD 
-
-
-        # # dW = learning_rate * ( A_plus * ltp_term - A_minus * ltd_term )
-
-
-        # dW = learning_rate * ((rLTP * ltp_term) - (rLTD * ltd_term))  # Post spikes - Pre spikes
-        # dW_rescaled= dW
+        # Update connectivity matrix
+        self.conn_mtx += dW
+        
+        # Optional: Clip weights to prevent negative values and enforce bounds
+        self.conn_mtx = bm.clip(self.conn_mtx, 0, J_max)
 
 
     def update(self, loc):
-        update_conn_STDP(...)
+        #get:
+        # pre.r
+        # post.r
+        #calculate: 
+        # pre_r_avg.value = 
+        # post_r_avg.value = 
+
+
+        update_conn_STDP(self, pre.r, post.r)
+
+
     
     
