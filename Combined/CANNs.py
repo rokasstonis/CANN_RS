@@ -430,10 +430,10 @@ class PC_CANN(bp.DynamicalSystem):
         env_min=-bm.pi,
         env_max=bm.pi,
         Grid_type='Hexagonal',  # 'Rectangle' or 'Hexagonal'
-        # tau=10.0,
-        # tau_v=100.0,
+        tau=10.0,
+        tau_v=100.0,
         # k=1,
-        alpha=4.0,
+        alpha=4.0, #try smaller
         # sigma=0.4,
         # mbar = 75.0,
         # I_ext_mag=3.0,
@@ -445,10 +445,10 @@ class PC_CANN(bp.DynamicalSystem):
         self.n_cells = n_cells #number of cells in one dimension, so the total number of cells is n_cells**2
         self.env_min = env_min
         self.env_max = env_max
-        # self.tau = tau
-        # self.tau_v = tau_v
+        self.tau = tau
+        self.tau_v = tau_v
         # self.k = k
-        self.alpha = alpha / 1
+        self.alpha = alpha / 1 #strength of the excitatory connections
         # self.sigma = sigma # CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
         # self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
         # self.I_ext_mag = I_ext_mag
@@ -494,11 +494,22 @@ class PC_CANN(bp.DynamicalSystem):
         self.conn_mtx= self.make_connections()  # Create the connectivity matrix for the place cells
         self.conn_mtx_copy = self.conn_mtx.copy()  # Copy of the connectivity matrix for later use
 
-        #calcualte the phase input into the PCs across different grid modules: the grid spacing, orientation (translation) and phase offset have to be changing across modules
-        #setup stdp update rule for the connections between the conjunctive GCs and the place cells
-        #update the ~membrane potential and adpatation variables across time steps and convert it into the firing rate
-        #initialize state variables
+        self.pre_r_avg = ... #init rate stdp function in C's code
+        self.post_r_avg = ... #init rate stdp function in C's code - some weird initial weigths set
 
+
+        #TODO: calcualte the phase input into the PCs across different grid modules: the grid spacing, orientation (translation) and phase offset have to be changing across modules
+        #TODO setup stdp update rule for the connections between the conjunctive GCs and the place cells
+        #TODO update the ~membrane potential and adpatation variables across time steps and convert it into the firing rate
+        #TODO initialize state variables
+        #TODO also come up with the backwardprojecting place cell input to GCs to check for the sweep characteristics later: ' there are abundant feedback projections from place cells to deep layers of MEC (Deadwyler et al., 1975)'
+        #TODO: add a BTSP learning rule to the mix
+
+    @property
+    def derivative(self):
+        du = lambda u, t, I_recurrent: (-u + I_recurrent + self.input - self.v )/ self.tau #self.input is NOT TOTAL, it includes the external input and the excitatory input from other cells + noise ######
+        dv = lambda v, t: (-v + self.m * self.u) / self.tau_v  
+        return bp.JointEq([du, dv])
     
     def make_connections(self):
         """
@@ -508,7 +519,11 @@ class PC_CANN(bp.DynamicalSystem):
         @jax.vmap
         def create_a_single_con(v):
             d = self.dist_lin(v - self.value_grid)
-            W_exc = self.alpha * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
+            W_exc = self.alpha * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma) #TODO: add shunt inhibition
+            # W_exc = self.alpha * bm.exp(-bm.square(d) / (2 * self.sigma ** 2)) + h
+            # # Set diagonal to 0
+            W_exc = bm.where(bm.eye(self.n_cells, dtype=bool), 0, W_exc)
+
             return W_exc
         return create_a_single_con(self.value_grid)
 
@@ -520,4 +535,62 @@ class PC_CANN(bp.DynamicalSystem):
         dis = bm.sqrt(delta_x ** 2 + delta_y ** 2)
         return dis
 
+    def update_conn_STDP(self,
+                         pre,
+                         post,
+                         ....)
+        """
+        Update the connectivity matrix using STDP rule.
+        Parameters
+        ----------
+        pre : np.ndarray
+            Pre-synaptic activity.
+        post : np.ndarray
+            Post-synaptic activity.
+        """
+        # Exponential decay of traces with new activity in discrete time steps
+        # τ_pre * d(trace_pre)/dt = -trace_pre + spike_pre(t)
+        # τ_post * d(trace_post)/dt = -trace_post + spike_post(t)
+
+        self.pre_r_avg.value += (pre - self.pre_r_avg.value)(1 / tau_STDP_pre) * self.pre_r_avg.value
+        self.post_r_avg.value += (post - self.post_r_avg.value)(1 / tau_STDP_post) * self.post_r_avg.value
+
+        # Compute LTP and LTD terms
+        # LTP: pre-synaptic trace × current post-synaptic activity
+        ltp_term = bm.outer(self.pre_r_avg.value, post)
+        # LTD: current pre-synaptic activity × post-synaptic trace  
+        ltd_term = bm.outer(pre, self.post_r_avg.value)
+
+    #it's a good idea to average them here but try first wothout
+        dw = A_plus*bm.outer(self.pre_r_avg.value, post) - A_minus*bm.outer(self.post_r_avg.value, pre) #A_plus and A_minus are the learning rates for the STDP rule
+
+    #check for alternatives to ltp and ltd terms...
+
+        #     pre_avgr.value += (1 / tau_STDP_pre) * (pre.r.value - pre_avgr.value)
+        # post_avgr.value += (1 / tau_STDP_post) * (post.r.value - post_avgr.value)
+
+        # #-------- Update Weights
+        # ltp_term = bm.outer(pre_avgr.value, post.r.value)  # Pre-synaptic trace
+        # ltd_term = bm.outer(pre.r.value, post_avgr.value)  # Post-synaptic trace
+
+                            # # ltp_term = bm.outer(pre.r.value, post.r.value)  # Pre-synaptic trace
+                            # # ltd_term = bm.outer(pre_avgr.value, post_avgr.value)  # Post-synaptic trace
+
+        # # w = pre_post_conn_mat.value
+        # # A_plus  = rLTP * (1 - w / J_max)**2       # decays to 0 as w→J_max
+        # # # A_minus = rLTD * (w / J_max)**0.5           # grows with w
+
+        # # A_minus= rLTD 
+
+
+        # # dW = learning_rate * ( A_plus * ltp_term - A_minus * ltd_term )
+
+
+        # dW = learning_rate * ((rLTP * ltp_term) - (rLTD * ltd_term))  # Post spikes - Pre spikes
+        # dW_rescaled= dW
+
+
+    def update(self, loc):
+        update_conn_STDP(...)
+    
     
