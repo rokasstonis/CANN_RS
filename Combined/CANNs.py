@@ -434,24 +434,28 @@ class PC_CANN(bp.DynamicalSystem):
         tau_v=100.0,
         # k=1,
         alpha=4.0, #try smaller
-        # sigma=0.4,
+        sigma=0.4,
         # mbar = 75.0,
-        # I_ext_mag=3.0,
+        I_ext_mag=3.0,
+        noise_strength=0.01,
         # range_min = -bm.pi,
         # range_max = bm.pi
     ):
         super(PC_CANN, self).__init__()
 
-        self.n_cells = n_cells #number of cells in one dimension, so the total number of cells is n_cells**2
+        self.n_cells_x = n_cells
+        self.n_cells_y = n_cells
+        self.n_cells = self.n_cells_x * self.n_cells_y
         self.env_min = env_min
         self.env_max = env_max
         self.tau = tau
         self.tau_v = tau_v
         # self.k = k
         self.alpha = alpha / 1 #strength of the excitatory connections
-        # self.sigma = sigma # CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
+        self.sigma = sigma # CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
         # self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
-        # self.I_ext_mag = I_ext_mag
+        self.I_ext_mag = I_ext_mag #direct POSITIONAL input to the place cells
+        self.noise_strength = noise_strength
         # self.range_max = range_max  # Maximum value of the feature space
         # self.range_min = range_min  # Minimum value of the feature space
         # self.feature_range = range_max - range_min  # Range of the feature space  
@@ -491,23 +495,21 @@ class PC_CANN(bp.DynamicalSystem):
             self.coor_transform = bm.array([[1, 0], [0, 1]])                            # No transformation applied. Grid cells encode spatial locations directly
             self.coor_transform_inv= self.coor_transform                                # Inverse of the transformation matrix, not actually inverted here, but defined so that operations can be performed without checking the grid type
 
-        self.conn_mtx= self.make_connections()  # Create the connectivity matrix for the place cells
-        self.conn_mtx_copy = self.conn_mtx.copy()  # Copy of the connectivity matrix for later use
+        self.conn_mtx_PC= self.make_connections()  # Create the connectivity matrix for the place cells
+        self.conn_mtx_PC_copy = self.conn_mtx.copy()  # Copy of the connectivity matrix for later use
 
         self.pre_r_avg = ... #init rate stdp function in C's code
         self.post_r_avg = ... #init rate stdp function in C's code - some weird initial weigths set
 
 
         #TODO: calcualte the phase input into the PCs across different grid modules: the grid spacing, orientation (translation) and phase offset have to be changing across modules
-        #TODO setup stdp update rule for the connections between the conjunctive GCs and the place cells
-        #TODO update the ~membrane potential and adpatation variables across time steps and convert it into the firing rate
         #TODO initialize state variables
         #TODO also come up with the backwardprojecting place cell input to GCs to check for the sweep characteristics later: ' there are abundant feedback projections from place cells to deep layers of MEC (Deadwyler et al., 1975)'
         #TODO: add a BTSP learning rule to the mix
 
     @property
     def derivative(self):
-        du = lambda u, t, I_recurrent: (-u + I_recurrent + self.input - self.v )/ self.tau #self.input is NOT TOTAL, it includes the external input and the excitatory input from other cells + noise ######
+        du = lambda u, t, I_recurrent: (-u + I_recurrent + self.I_GC + self.I_ext - self.v )/ self.tau #self.input is NOT TOTAL, it includes the external input and the excitatory input from other cells + noise ######
         dv = lambda v, t: (-v + self.m * self.u) / self.tau_v  
         return bp.JointEq([du, dv])
     
@@ -528,16 +530,30 @@ class PC_CANN(bp.DynamicalSystem):
         return create_a_single_con(self.value_grid)
 
     def dist_lin(self, d):
-        # d = self.circle_period(d)
-        # dis = bm.matmul(self.coor_transform_inv, bm.transpose(d)).T
+
         delta_x = d[:, 0]
         delta_y = d[:, 1]
         dis = bm.sqrt(delta_x ** 2 + delta_y ** 2)
         return dis
+    
+    def pos_to_act(self, loc):
+        """
+        Convert the position to the activity in the feature space for place cells.
+        loc: np.ndarray, shape (2,) - the location of the animal in the environment (at a single point)
+        """
+        assert bm.size(loc) == 2  # loc should be a 2D array
+
+        inputs = bm.zeros(self.n_cells)  
+        ext_inputs = loc.reshape([1, -1])
+
+        d = self.dist_lin(bm.asarray(ext_inputs - self.value_grid))
+        inputs = self.I_ext_mag * bm.exp(-0.5 * bm.square(d / self.sigma))
+        return inputs
 
     def update_conn_STDP(self,
                          pre_r,
                          post_r,
+                         conn_mtx,
                          tau_STDP_pre = 50,
                          tau_STDP_post = 50,
                          learning_rate = 0.01,
@@ -577,22 +593,24 @@ class PC_CANN(bp.DynamicalSystem):
 
         if scaled_learning_rate:
         # Weight-dependent learning rates (prevents runaway weights)
-            A_plus = A_plus * (1 - self.conn_mtx / J_max)**2  # decays as w approaches J_max
+            A_plus = A_plus * (1 - conn_mtx / J_max)**2  # decays as w approaches J_max
             A_minus = A_minus  # or could also be weight-dependent
         
         # weight change
         dW = learning_rate * (A_plus * ltp_term - A_minus * ltd_term)
 
         # Update connectivity matrix
-        self.conn_mtx += dW
+        conn_mtx += dW
         
         # Clip weights to prevent negative values and enforce bounds
-        self.conn_mtx = bm.clip(self.conn_mtx, 0, J_max)
+        conn_mtx = bm.clip(conn_mtx, 0, J_max)
+
+        return conn_mtx
 
 
     def update(self, loc):
         #get:
-        # pre.r # consider that this could be 
+        # pre.r # consider that this could be multiple grid modules that need their weights to PCs updated 
         # post.r
         #calculate: 
         # pre_r_avg.value = 
@@ -600,6 +618,17 @@ class PC_CANN(bp.DynamicalSystem):
 
 
         update_conn_STDP(self, pre.r, post.r)
+
+        #external sensory input mapped onto the place cell sheet with a Gaussian bump
+        self.I_ext = self.pos_to_activity(loc)  
+        #get input from GCs: M.T*r for individual modules - nto sure why transposed
+        self.I_GC = ...
+        
+
+        #TODO: add STDP to the recurrent conn_mtx_PC!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+        I_recurrent = bm.matmul(self.conn_mtx_PC, self.r) + self.noise_strength * bm.random.randn((self.n_cells))
+
+
 
 
     
