@@ -544,7 +544,7 @@ class PC_CANN(bp.DynamicalSystem):
                          J_max = 1.0,
                          scaled_learning_rate = True):
         """
-        Update the connectivity matrix using STDP rule.
+        Update the connectivity matrix using trace-based STDP rule.
         Parameters
         ----------
         pre : np.ndarray
@@ -565,9 +565,9 @@ class PC_CANN(bp.DynamicalSystem):
         # Exponential decay of traces with new activity in discrete time steps
         # τ_pre * d(trace_pre)/dt = -trace_pre + spike_pre(t)
         # τ_post * d(trace_post)/dt = -trace_post + spike_post(t)
-
-        self.pre_r_avg.value += (pre_r - self.pre_r_avg.value)(1 / tau_STDP_pre) * self.pre_r_avg.value
-        self.post_r_avg.value += (post_r - self.post_r_avg.value)(1 / tau_STDP_post) * self.post_r_avg.value
+        dt = bm.dt
+        self.pre_r_avg.value += (dt / tau_STDP_pre) * (pre_r - self.pre_r_avg.value)
+        self.post_r_avg.value += (dt / tau_STDP_post) * (post_r - self.post_r_avg.value)
 
         # Compute LTP and LTD terms
         # LTP: pre-synaptic trace × current post-synaptic activity
@@ -586,13 +586,13 @@ class PC_CANN(bp.DynamicalSystem):
         # Update connectivity matrix
         self.conn_mtx += dW
         
-        # Optional: Clip weights to prevent negative values and enforce bounds
+        # Clip weights to prevent negative values and enforce bounds
         self.conn_mtx = bm.clip(self.conn_mtx, 0, J_max)
 
 
     def update(self, loc):
         #get:
-        # pre.r
+        # pre.r # consider that this could be 
         # post.r
         #calculate: 
         # pre_r_avg.value = 
