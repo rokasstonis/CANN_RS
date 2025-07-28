@@ -254,6 +254,7 @@ class GC_CANN(bp.DynamicalSystem):
         self.u = bm.Variable(bm.zeros(self.n_cells))
         self.v = bm.Variable(bm.zeros(self.n_cells))
         self.input = bm.Variable(bm.zeros(self.n_cells))
+        self.center_conjGCs = bm.zeros((self.n_cells, 2))#######################################TODO: remove this
         self.bump = bm.Variable(bm.zeros(self.n_cells))
         # self.centre = bm.Variable(bm.zeros(2))  # Center of the activity bump in the feature space
         self.centre_phase = bm.Variable(bm.zeros(2))  # Center of the activity bump in the phase space
@@ -404,7 +405,7 @@ class GC_CANN(bp.DynamicalSystem):
         self.v = bm.Variable(bm.zeros(self.n_cells))
         self.input.value = bm.Variable(bm.zeros(self.n_cells))
 
-    def update(self, loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth=bm.pi/4):
+    def update(self, loc, HDC_activity, ThetaModulation, PhaseOffset, HD_truth=bm.pi/4): 
         #in this model the input comes from the conjunctive GCs that receive position, HD and theta modulation inputs.
         self.get_centre(loc)
 
@@ -426,7 +427,7 @@ class GC_CANN(bp.DynamicalSystem):
 class PC_CANN(bp.DynamicalSystem):
     def __init__(
         self,
-        n_cells=100,
+        n_cells=10,
         env_min=-bm.pi,
         env_max=bm.pi,
         Grid_type='Hexagonal',  # 'Rectangle' or 'Hexagonal'
@@ -436,10 +437,10 @@ class PC_CANN(bp.DynamicalSystem):
         g=1000,  # global inhibition variable like in HD CANN
         alpha=4.0, #try smaller
         sigma=0.4,
-        # mbar = 75.0,
+        mbar = 75.0,
         I_ext_mag=3.0,
         noise_strength=0.01,
-        GC_net=None,  # Grid cell network to connect to for now just one but make an array input of objects in the future TODO
+        GC_net=None  # Grid cell network to connect to for now just one but make an array input of objects in the future TODO
         # range_min = -bm.pi,
         # range_max = bm.pi
     ):
@@ -456,9 +457,11 @@ class PC_CANN(bp.DynamicalSystem):
         self.g = g  
         self.alpha = alpha / 1 #strength of the excitatory connections
         self.sigma = sigma # CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
-        # self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
+        self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
         self.I_ext_mag = I_ext_mag #direct POSITIONAL input to the place cells
         self.noise_strength = noise_strength
+        self.A_plus = 0.01
+        self.A_minus = 0.012
         # self.range_max = range_max  # Maximum value of the feature space
         # self.range_min = range_min  # Minimum value of the feature space
         # self.feature_range = range_max - range_min  # Range of the feature space  
@@ -479,7 +482,7 @@ class PC_CANN(bp.DynamicalSystem):
 
         #defining the feature space
         self.x_range = self.env_max - self.env_min
-        self.x = bm.linspace(self.env_min, self.env_max, self.n_cells + 1)[:-1]  # x coordinates of the cells
+        self.x = bm.linspace(self.env_min, self.env_max, self.n_cells_x + 1)[:-1]  # x coordinates of the cells
         self.y = self.x  # y coordinates of the cells, same as x for square grid
         
 
@@ -487,12 +490,23 @@ class PC_CANN(bp.DynamicalSystem):
         self.x_grid = x_grid.flatten()
         self.y_grid = y_grid.flatten()
         self.value_grid = bm.stack([self.x_grid, self.y_grid]).T # (n_cells, 2) - contains the x and y coords in the 2D feature space for each cell
+        
+        # #defining the feature space - this is taken from GC_CANN
+        # phi_x = bm.linspace(self.range_min, self.range_max, self.n_cells_x + 1)
+        # self.theta_x = phi_x[0:-1]
+        # phi_y = phi_x #in this version, the grid cell model is only for a square grid, so y is the same as x
+        # self.theta_y = phi_y[0:-1]
+        # x_grid, y_grid = bm.meshgrid(self.theta_x, self.theta_y) #2D grid with each dimension spanning 0 to 2pi
+        # self.x_grid = x_grid.flatten()
+        # self.y_grid = y_grid.flatten()
+        # self.value_grid = bm.stack([self.x_grid, self.y_grid]).T #each neuron is assigned a point in the 2D grid
+        
         self.GC_net = GC_net  # Grid cell network to connect to, should be an instance of GC_CANN
 
         #============== Coordinate Transform Matrix ===========         Copied from GCs. Placeholder for now. May not be necessary.
         if Grid_type == 'Hexagonal':
             self.coor_transform = bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]])     # Transformation matrix for converting spatial coordinates to hexagonal grid coordinates
-            self.coor_transform_inv= np.linalg.inv(self.coor_transform)                 # Inverse of the transformation matrix
+            self.coor_transform_inv= bm.linalg.inv(self.coor_transform)                 # Inverse of the transformation matrix
 
     
         if Grid_type == 'Rectangular':
@@ -504,7 +518,8 @@ class PC_CANN(bp.DynamicalSystem):
         self.conn_mtx_PC_copy = self.conn_mtx_PC.copy()  # Copy of the connectivity matrix for later use
 
         #Creating a GC to PC connectivity matrix, TODO: add ability to simultaneously create more than one matrix across different modules
-        self.GC_to_PC_conn_mtx_mod1 = self.make_conn_GC_to_PC(self.GC_net) 
+        if self.GC_net:
+            self.GC_to_PC_conn_mtx_mod1 = self.make_conn_GC_to_PC(self.GC_net) 
 
 
         #Initialize the avg activity of the GC and PC functions. TODO: make this into a function that creates these across many GC modules
@@ -512,6 +527,7 @@ class PC_CANN(bp.DynamicalSystem):
         self.pre_avgr= bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)  # Pre-synaptic average rate
         self.post_avgr= bm.Variable(bm.zeros(self.n_cells) * 0.3)  # Post-synaptic average rate
 
+        #TODO: add theta modulation
         #TODO: calcualte the phase input into the PCs across different grid modules: the grid spacing, orientation (translation) and phase offset have to be changing across modules
         #TODO initialize state variables
         #TODO also come up with the backwardprojecting place cell input to GCs to check for the sweep characteristics later: ' there are abundant feedback projections from place cells to deep layers of MEC (Deadwyler et al., 1975)'
@@ -550,7 +566,7 @@ class PC_CANN(bp.DynamicalSystem):
 
     def make_conn_GC_to_PC(self, GC_net): #in case the connectivity matrix should be varied, add more parameters
         #adjust the max connectivity strength by the ratio between the n_cells in GC and PC
-        rescaled_alpha_term= (bm.sqrt(self.n_cells/ GC_net.n_cells)) #TODO: with multiple GC modules projecting to the same pop of PCs may need to divide by the number 
+        rescaled_alpha_term= (self.n_cells/ GC_net.n_cells)**0.5 #TODO: with multiple GC modules projecting to the same pop of PCs may need to divide by the number 
         alpha_GC = self.I_ext_mag * rescaled_alpha_term
 
         #convert pos in the value grid for place cells to phase
@@ -561,7 +577,7 @@ class PC_CANN(bp.DynamicalSystem):
             d = self.circle_period(gc_phase - pc_phase)  # Calculate the distance in phase space
             W_exc = alpha_GC * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
             return W_exc
-        return create_a_single_con_gc(GC_net.center_conjGCs)
+        return create_a_single_con_gc(GC_net.center_conjGCs) #######something is off with calling this variable here
 
     def circle_period(self, d):
         '''
@@ -657,9 +673,9 @@ class PC_CANN(bp.DynamicalSystem):
 
         if scaled_learning_rate:
         # Weight-dependent learning rates (prevents runaway weights)
-            A_plus = A_plus * (1 - conn_mtx / J_max)**2  # decays as w approaches J_max
-            A_minus = A_minus  # or could also be weight-dependent
-        
+            A_plus = self.A_plus * (1 - conn_mtx / J_max)**2  # decays as w approaches J_max
+            A_minus = self.A_minus  # or could also be weight-dependent
+
         # weight change
         dW = learning_rate * (A_plus * ltp_term - A_minus * ltd_term)
 
@@ -682,8 +698,8 @@ class PC_CANN(bp.DynamicalSystem):
         self.I_ext.value = bm.Variable(bm.zeros(self.n_cells))
         
         # Reset average rates for STDP
-        self.pre_avgr.value = bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)
-        self.post_avgr.value = bm.Variable(bm.zeros(self.n_cells) * 0.3)
+        self.pre_r_avg = bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)
+        self.post_r_avg = bm.Variable(bm.zeros(self.n_cells) * 0.3)
 
 
     def update(self, loc, GC_modules_activity):
@@ -699,7 +715,7 @@ class PC_CANN(bp.DynamicalSystem):
 
         ### GC to PC
         self.GC_to_PC_conn_mtx_mod1 = self.update_conn_STDP(
-            pre_r=self.GC_net.r,  # activity of the grid cells
+            pre_r=GC_modules_activity,  # activity of the grid cells
             post_r=self.r,  # activity of the place cells
             conn_mtx=self.GC_to_PC_conn_mtx_mod1,  # connectivity matrix for place cells TODO: initiate the connectivity matrix beforehand!!!!!!!!!!!!!!!!!!!
             tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
@@ -712,7 +728,7 @@ class PC_CANN(bp.DynamicalSystem):
         #     mtx = update_conn_STDP(self, pre.r, post.r)
         #     return mtx
 
-        self.I_GC = bm.matmul(self.GC_to_PC_conn_mtx_mod1, self.GC_net.r) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
+        self.I_GC = bm.matmul(self.GC_to_PC_conn_mtx_mod1.T, GC_modules_activity) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
 
         ### External sensory input from the alternative streams
         self.I_ext = self.pos_to_act(loc)
