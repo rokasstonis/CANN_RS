@@ -608,27 +608,59 @@ class PC_CANN(bp.DynamicalSystem):
         return conn_mtx
 
 
-    def update(self, loc):
-        #get:
-        # pre.r # consider that this could be multiple grid modules that need their weights to PCs updated 
-        # post.r
-        #calculate: 
-        # pre_r_avg.value = 
-        # post_r_avg.value = 
+    def update(self, loc, GC_modules_activity):
+        """
+        Update the state of the place cell network based on the current location and input from grid cells.
+        Parameters
+        ----------
+        loc : np.ndarray
+            Current location of the animal in the environment (shape: (2,)).
+        GC_module_input : np.ndarray
+            Input from grid cells, which is a matrix of shape (n_cells, n_modules) where n_modules is the number of grid cell modules and r is their activity.
+        """
 
+        ### GC to PC
+        GC_to_PC_conn_mtx_mod1 = self.update_conn_STDP(
+            pre_r=GC_modules_activity,  # activity of the grid cells
+            post_r=self.r,  # activity of the place cells
+            conn_mtx=self.GC_to_PC_conn_mtx_mod1,  # connectivity matrix for place cells TODO: initiate the connectivity matrix beforehand!!!!!!!!!!!!!!!!!!!
+            tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
+            tau_STDP_post=50,  # time constant for post-synaptic trace decay
+            learning_rate=0.01,  # learning rate for weight updates
+            J_max=0.5,  # maximum weight value
+            scaled_learning_rate=True  # whether to scale learning rates based on current weights
+        )
+        # def GC_to_PC_conn_mtx(GC_module_input, ...mtx, ...activity) # for len(GC_module_input, axis = 1)
+        #     mtx = update_conn_STDP(self, pre.r, post.r)
+        #     return mtx
 
-        update_conn_STDP(self, pre.r, post.r)
+        self.I_GC = bm.matmul(GC_to_PC_conn_mtx_mod1, GC_modules_activity) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
 
-        #external sensory input mapped onto the place cell sheet with a Gaussian bump
-        self.I_ext = self.pos_to_activity(loc)  
-        #get input from GCs: M.T*r for individual modules - nto sure why transposed
-        self.I_GC = ...
-        
+        ### External sensory input from the alternative streams
+        self.I_ext = self.pos_to_act(loc)
 
-        #TODO: add STDP to the recurrent conn_mtx_PC!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+        ### PC to PC within the same layer
+        self.conn_mtx_PC = self.update_conn_STDP(
+            pre_r=self.r,  # activity of the place cells
+            post_r=self.r,  # activity of the place cells
+            conn_mtx=self.conn_mtx_PC,  # connectivity matrix for place cells
+            tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
+            tau_STDP_post=50,  # time constant for post-synaptic trace decay
+            learning_rate=0.01,  # learning rate for weight updates
+            J_max=0.5,  # maximum weight value
+            scaled_learning_rate=True  # whether to scale learning rates based on current weights
+        )
         I_recurrent = bm.matmul(self.conn_mtx_PC, self.r) + self.noise_strength * bm.random.randn((self.n_cells))
 
+        u,v = self.integral(self.u, self.v, bp.share["t"], I_recurrent, bm.dt)
+        self.u.value = bm.where(u > 0, u, 0)
+        self.v.value = v
+        r1 = bm.square(self.u)
+        r2 = 1.0 + self.k * bm.sum(r1)
+        self.r.value = self.g*r1 / r2 
+    
 
+        
 
 
     
