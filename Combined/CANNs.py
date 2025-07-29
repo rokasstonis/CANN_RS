@@ -254,9 +254,9 @@ class GC_CANN(bp.DynamicalSystem):
         self.u = bm.Variable(bm.zeros(self.n_cells))
         self.v = bm.Variable(bm.zeros(self.n_cells))
         self.input = bm.Variable(bm.zeros(self.n_cells))
-        self.center_conjGCs = bm.zeros((self.n_cells, 2))#######################################TODO: remove this
+        # self.center_conjGCs = bm.zeros((self.n_cells, 2))
         self.bump = bm.Variable(bm.zeros(self.n_cells))
-        # self.centre = bm.Variable(bm.zeros(2))  # Center of the activity bump in the feature space
+        self.centre = bm.Variable(bm.zeros(2))  # Center of the activity bump in the feature space
         self.centre_phase = bm.Variable(bm.zeros(2))  # Center of the activity bump in the phase space
         self.centre_pos = bm.Variable(bm.zeros(2))  # Center of the activity bump in the phase space
 
@@ -387,8 +387,8 @@ class GC_CANN(bp.DynamicalSystem):
         # self.centre_I.value = centre_phase_ext                               # (modified) Updates population activity centre
 
 
-        # self.centre[0] = bm.angle(bm.sum(exppos_x * r))                                             # Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
-        # self.centre[1] = bm.angle(bm.sum(exppos_y * r))   
+        self.centre[0] = bm.angle(bm.sum(exppos_x * r))                                             # Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
+        self.centre[1] = bm.angle(bm.sum(exppos_y * r))   
 
         # centre_pos = bm.zeros(2,)
         # centre_pos = bm.matmul(, centre_phase)  # convert the phase to the coordinates on the hexagonal grid
@@ -440,7 +440,9 @@ class PC_CANN(bp.DynamicalSystem):
         mbar = 75.0,
         I_ext_mag=3.0,
         noise_strength=0.01,
-        GC_net=None  # Grid cell network to connect to for now just one but make an array input of objects in the future TODO
+        GC_net=None,  # Grid cell network to connect to for now just one but make an array input of objects in the future TODO
+        A_plus=0.01,
+        A_minus=0.012 
         # range_min = -bm.pi,
         # range_max = bm.pi
     ):
@@ -460,8 +462,8 @@ class PC_CANN(bp.DynamicalSystem):
         self.m = mbar * tau / tau_v #scaled by the ratio of the time constants to adapt the firing rate adaptation term to the baseline activity of the network
         self.I_ext_mag = I_ext_mag #direct POSITIONAL input to the place cells
         self.noise_strength = noise_strength
-        self.A_plus = 0.01
-        self.A_minus = 0.012
+        self.A_plus = A_plus
+        self.A_minus = A_minus
         # self.range_max = range_max  # Maximum value of the feature space
         # self.range_min = range_min  # Minimum value of the feature space
         # self.feature_range = range_max - range_min  # Range of the feature space  
@@ -518,14 +520,22 @@ class PC_CANN(bp.DynamicalSystem):
         self.conn_mtx_PC_copy = self.conn_mtx_PC.copy()  # Copy of the connectivity matrix for later use
 
         #Creating a GC to PC connectivity matrix, TODO: add ability to simultaneously create more than one matrix across different modules
-        if self.GC_net:
-            self.GC_to_PC_conn_mtx_mod1 = self.make_conn_GC_to_PC(self.GC_net) 
+        # if self.GC_net:
+        self.GC_to_PC_conn_mtx_mod1 = self.make_conn_GC_to_PC() 
 
 
         #Initialize the avg activity of the GC and PC functions. TODO: make this into a function that creates these across many GC modules
         #TODO: make this create different averages for the PC-PC conn mtx and GC-PC conn mtx
         self.pre_avgr= bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)  # Pre-synaptic average rate
         self.post_avgr= bm.Variable(bm.zeros(self.n_cells) * 0.3)  # Post-synaptic average rate
+
+        # Separate STDP variables for GC→PC connections
+        self.pre_avgr_GC_PC = bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)
+        self.post_avgr_GC_PC = bm.Variable(bm.zeros(self.n_cells) * 0.3)
+        
+        # Separate STDP variables for PC→PC connections
+        self.pre_avgr_PC_PC = bm.Variable(bm.zeros(self.n_cells) * 0.3)
+        self.post_avgr_PC_PC = bm.Variable(bm.zeros(self.n_cells) * 0.3)
 
         #TODO: add theta modulation
         #TODO: calcualte the phase input into the PCs across different grid modules: the grid spacing, orientation (translation) and phase offset have to be changing across modules
@@ -538,13 +548,13 @@ class PC_CANN(bp.DynamicalSystem):
         self.u = bm.Variable(bm.zeros(self.n_cells))
         self.v = bm.Variable(bm.zeros(self.n_cells))
         self.I_GC = bm.Variable(bm.zeros(self.n_cells))
-        self.I_ext = bm.Variable(bm.zeros(self.n_cells))
+        # self.I_ext = bm.Variable(bm.zeros(self.n_cells))
 
         self.integral = bp.odeint(method="exp_euler", f=self.derivative)
 
     @property
     def derivative(self):
-        du = lambda u, t, I_recurrent: (-u + I_recurrent + self.I_GC + self.I_ext - self.v )/ self.tau #self.input is NOT TOTAL, it includes the external input and the excitatory input from other cells + noise ######
+        du = lambda u, t, I_recurrent: (-u + I_recurrent + self.I_GC  - self.v )/ self.tau #+ self.I_ext self.input is NOT TOTAL, it includes the external input and the excitatory input from other cells + noise ######
         dv = lambda v, t: (-v + self.m * self.u) / self.tau_v  
         return bp.JointEq([du, dv])
     
@@ -559,25 +569,29 @@ class PC_CANN(bp.DynamicalSystem):
             W_exc = self.alpha * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma) #TODO: add shunt inhibition
             # W_exc = self.alpha * bm.exp(-bm.square(d) / (2 * self.sigma ** 2)) + h
             # # Set diagonal to 0
-            W_exc = bm.where(bm.eye(self.n_cells, dtype=bool), 0, W_exc)
-
+            # W_exc = bm.where(bm.eye(self.n_cells, dtype=bool), 0, W_exc)#######
             return W_exc
         return create_a_single_con(self.value_grid)
 
-    def make_conn_GC_to_PC(self, GC_net): #in case the connectivity matrix should be varied, add more parameters
+    def make_conn_GC_to_PC(self): #in case the connectivity matrix should be varied, add more parameters
         #adjust the max connectivity strength by the ratio between the n_cells in GC and PC
-        rescaled_alpha_term= (self.n_cells/ GC_net.n_cells)**0.5 #TODO: with multiple GC modules projecting to the same pop of PCs may need to divide by the number 
+        rescaled_alpha_term= (self.n_cells/ self.GC_net.n_cells)**0.5 #TODO: with multiple GC modules projecting to the same pop of PCs may need to divide by the number 
         alpha_GC = self.I_ext_mag * rescaled_alpha_term
 
         #convert pos in the value grid for place cells to phase
         pc_phase = self.pos_to_phase(self.value_grid.T).T #since the function expects an array of shape (2, n_cells)
+        gc_phase = self.GC_net.value_grid
 
         @jax.vmap
-        def create_a_single_con_gc(gc_phase):
-            d = self.circle_period(gc_phase - pc_phase)  # Calculate the distance in phase space
-            W_exc = alpha_GC * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
-            return W_exc
-        return create_a_single_con_gc(GC_net.center_conjGCs) #######something is off with calling this variable here
+        def get_W_exc(v): 
+                diff = v-pc_phase
+                d_circ= self.circle_period(diff)
+                d = self.dist_lin(d_circ)                                                          # Distance between preferred PC phase and preferred GC phase
+                W_exc = alpha_GC * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
+                return W_exc                                                                       # Connection strenght between each GC and each PC
+        J_conn= get_W_exc(gc_phase)
+        return J_conn  # Return the connectivity matrix for the place cells
+
 
     def circle_period(self, d):
         '''
@@ -595,7 +609,15 @@ class PC_CANN(bp.DynamicalSystem):
         dis = bm.sqrt(delta_x ** 2 + delta_y ** 2)
         return dis
     
-    
+    def dist_circ(self, d):
+        """
+        Calculate the circular distance between two points in the feature space.
+        d: np.ndarray, shape (n_cells, 2) - the difference between the position and the value grid
+        """
+        d = self.circle_period(d)
+        dis = bm.where(d > 0.5 * self.GC_net.feature_range, d - self.GC_net.feature_range, d)
+        return dis
+
     def pos_to_act(self, loc):
         """
         Convert the position to the activity in the feature space for place cells.
@@ -623,17 +645,29 @@ class PC_CANN(bp.DynamicalSystem):
         '''
         # loc = bm.array(loc)
         # loc = bm.dot(self.coor_transform, loc)
-        phase = bm.matmul(self.coor_transform, loc*1)+ bm.pi  # convert the position to the coordinates on the hexagonal grid - 1 for later finding where the ratio should be
+        phase = bm.matmul(self.coor_transform, loc)+ bm.pi  # convert the position to the coordinates on the hexagonal grid - 1 for later finding where the ratio should be
         phase_x = bm.mod(phase[0], 2 * bm.pi) - bm.pi
         phase_y = bm.mod(phase[1], 2 * bm.pi) - bm.pi
         # Stack results: (N, 2)
         Phase = bm.array([phase_x, phase_y])
         return Phase
 
+    # def pos_to_phase(self, loc):
+    #     # Accepts loc as (N, 2) or (2, N)
+    #     loc = bm.asarray(loc)
+    #     if loc.shape[0] == 2 and loc.ndim == 2:
+    #         loc = loc.T  # Now (N, 2)
+    #     phase = bm.matmul(loc, self.coor_transform.T) + bm.pi  # (N, 2)
+    #     phase_x = bm.mod(phase[:, 0], 2 * bm.pi) - bm.pi
+    #     phase_y = bm.mod(phase[:, 1], 2 * bm.pi) - bm.pi
+    #     return bm.stack([phase_x, phase_y], axis=1)  # (N, 2)
+
     def update_conn_STDP(self,
                          pre_r,
                          post_r,
                          conn_mtx,
+                         pre_avgr,
+                         post_avgr,
                          tau_STDP_pre = 50,
                          tau_STDP_post = 50,
                          learning_rate = 0.01,
@@ -662,28 +696,31 @@ class PC_CANN(bp.DynamicalSystem):
         # τ_pre * d(trace_pre)/dt = -trace_pre + spike_pre(t)
         # τ_post * d(trace_post)/dt = -trace_post + spike_post(t)
         dt = bm.dt
-        self.pre_r_avg.value += (dt / tau_STDP_pre) * (pre_r - self.pre_r_avg.value)
-        self.post_r_avg.value += (dt / tau_STDP_post) * (post_r - self.post_r_avg.value)
+        pre_avgr.value += (dt / tau_STDP_pre) * (pre_r.value - pre_avgr.value)
+        post_avgr.value += (dt / tau_STDP_post) * (post_r.value - post_avgr.value)
 
         # Compute LTP and LTD terms
         # LTP: pre-synaptic trace × current post-synaptic activity
-        ltp_term = bm.outer(self.pre_r_avg.value, post_r)
+        ltp_term = bm.outer(pre_avgr.value, post_r.value)
         # LTD: current pre-synaptic activity × post-synaptic trace
-        ltd_term = bm.outer(pre_r, self.post_r_avg.value)
+        ltd_term = bm.outer(pre_r.value, post_avgr.value)
 
         if scaled_learning_rate:
         # Weight-dependent learning rates (prevents runaway weights)
             A_plus = self.A_plus * (1 - conn_mtx / J_max)**2  # decays as w approaches J_max
             A_minus = self.A_minus  # or could also be weight-dependent
+        else:
+            A_plus = self.A_plus
+            A_minus = self.A_minus
 
         # weight change
-        dW = learning_rate * (A_plus * ltp_term - A_minus * ltd_term)
+        dW = learning_rate * ((A_plus * ltp_term) - (A_minus * ltd_term))
 
         # Update connectivity matrix
-        conn_mtx += dW
-        
+        conn_mtx.value += dW #TODO: add weight decay constant * previous matrix
+
         # Clip weights to prevent negative values and enforce bounds
-        conn_mtx = bm.clip(conn_mtx, 0, J_max)
+        conn_mtx.value = bm.clip(conn_mtx.value, 0, J_max)
 
         return conn_mtx
 
@@ -695,11 +732,11 @@ class PC_CANN(bp.DynamicalSystem):
         self.u.value = bm.Variable(bm.zeros(self.n_cells))
         self.v.value = bm.Variable(bm.zeros(self.n_cells))
         self.I_GC.value = bm.Variable(bm.zeros(self.n_cells))
-        self.I_ext.value = bm.Variable(bm.zeros(self.n_cells))
+        # self.I_ext.value = bm.Variable(bm.zeros(self.n_cells))
         
         # Reset average rates for STDP
-        self.pre_r_avg = bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)
-        self.post_r_avg = bm.Variable(bm.zeros(self.n_cells) * 0.3)
+        # self.pre_avgr = bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)
+        # self.post_avgr = bm.Variable(bm.zeros(self.n_cells) * 0.3)
 
 
     def update(self, loc, GC_modules_activity):
@@ -712,38 +749,43 @@ class PC_CANN(bp.DynamicalSystem):
         GC_module_input : np.ndarray
             Input from grid cells, which is a matrix of shape (n_cells, n_modules) where n_modules is the number of grid cell modules and r is their activity.
         """
-
-        ### GC to PC
-        self.GC_to_PC_conn_mtx_mod1 = self.update_conn_STDP(
-            pre_r=GC_modules_activity,  # activity of the grid cells
-            post_r=self.r,  # activity of the place cells
-            conn_mtx=self.GC_to_PC_conn_mtx_mod1,  # connectivity matrix for place cells TODO: initiate the connectivity matrix beforehand!!!!!!!!!!!!!!!!!!!
-            tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
-            tau_STDP_post=50,  # time constant for post-synaptic trace decay
-            learning_rate=0.01,  # learning rate for weight updates
-            J_max=0.5,  # maximum weight value
-            scaled_learning_rate=True  # whether to scale learning rates based on current weights
-        )
+        print(f"GC activity shape: {GC_modules_activity.shape}")  # (100,)
+        print(f"Connectivity matrix shape: {self.GC_to_PC_conn_mtx_mod1.shape}")  # (100, 100)
+        # ### GC to PC
+        # self.GC_to_PC_conn_mtx_mod1 = self.update_conn_STDP(
+        #     pre_r=GC_modules_activity,  # activity of the grid cells
+        #     post_r=self.r,  # activity of the place cells
+        #     conn_mtx=self.GC_to_PC_conn_mtx_mod1,  # connectivity matrix for place cells TODO: initiate the connectivity matrix beforehand!!!!!!!!!!!!!!!!!!
+        #     pre_avgr=self.pre_avgr_GC_PC,  # Use GC→PC specific variables
+        #     post_avgr=self.post_avgr_GC_PC,  # average activity of the grid cells
+        #     tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
+        #     tau_STDP_post=50,  # time constant for post-synaptic trace decay
+        #     learning_rate=0.01,  # learning rate for weight updates
+        #     J_max=0.5,  # maximum weight value
+        #     scaled_learning_rate=False  # whether to scale learning rates based on current weights
+        # )
         # def GC_to_PC_conn_mtx(GC_module_input, ...mtx, ...activity) # for len(GC_module_input, axis = 1)
         #     mtx = update_conn_STDP(self, pre.r, post.r)
         #     return mtx
 
-        self.I_GC = bm.matmul(self.GC_to_PC_conn_mtx_mod1.T, GC_modules_activity) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
+        self.I_GC = bm.matmul((self.GC_to_PC_conn_mtx_mod1.T), GC_modules_activity) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
 
         ### External sensory input from the alternative streams
-        self.I_ext = self.pos_to_act(loc)
+        # self.I_ext = self.pos_to_act(loc)
 
         ### PC to PC within the same layer
-        self.conn_mtx_PC = self.update_conn_STDP(
-            pre_r=self.r,  # activity of the place cells
-            post_r=self.r,  # activity of the place cells
-            conn_mtx=self.conn_mtx_PC,  # connectivity matrix for place cells
-            tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
-            tau_STDP_post=50,  # time constant for post-synaptic trace decay
-            learning_rate=0.01,  # learning rate for weight updates
-            J_max=0.5,  # maximum weight value
-            scaled_learning_rate=True  # whether to scale learning rates based on current weights
-        )
+        # self.conn_mtx_PC = self.update_conn_STDP(
+        #     pre_r=self.r,  # activity of the place cells
+        #     post_r=self.r,  # activity of the place cells
+        #     conn_mtx=self.conn_mtx_PC,  # connectivity matrix for place cells
+        #     pre_avgr=self.pre_avgr_PC_PC,  # Use PC→PC specific variables
+        #     post_avgr=self.post_avgr_PC_PC,  # average activity of the grid cells
+        #     tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
+        #     tau_STDP_post=50,  # time constant for post-synaptic trace decay
+        #     learning_rate=0.01,  # learning rate for weight updates
+        #     J_max=0.5,  # maximum weight value
+        #     scaled_learning_rate=True  # whether to scale learning rates based on current weights
+        # )
         I_recurrent = bm.matmul(self.conn_mtx_PC, self.r) + self.noise_strength * bm.random.randn((self.n_cells))
 
         u,v = self.integral(self.u, self.v, bp.share["t"], I_recurrent, bm.dt)
