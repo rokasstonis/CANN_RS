@@ -8,8 +8,8 @@ Env = Environment(params={
     "dimensionality": "2D",
 })
 
-x1 = 0
-x2 = 2*np.pi
+x1 = -np.pi
+x2 = np.pi
 x_bound = np.array([x1, x2, x2, x1, x1])
 y_bound = np.array([x1, x1, x2, x2, x1])
 
