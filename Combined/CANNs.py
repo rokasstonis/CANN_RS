@@ -716,13 +716,13 @@ class PC_CANN(bp.DynamicalSystem):
         # weight change
         dW = learning_rate * ((A_plus * ltp_term) - (A_minus * ltd_term))
 
-        # Update connectivity matrix
-        conn_mtx.value += dW #TODO: add weight decay constant * previous matrix
+        # # Update connectivity matrix
+        # conn_mtx.value += dW #TODO: add weight decay constant * previous matrix
 
-        # Clip weights to prevent negative values and enforce bounds
-        conn_mtx.value = bm.clip(conn_mtx.value, 0, J_max)
+        # # Clip weights to prevent negative values and enforce bounds
+        # conn_mtx.value = bm.clip(conn_mtx.value, 0, J_max)
 
-        return conn_mtx
+        return dW #conn_mtx
 
     def reset_state(self):
         """
@@ -751,41 +751,42 @@ class PC_CANN(bp.DynamicalSystem):
         """
         print(f"GC activity shape: {GC_modules_activity.shape}")  # (100,)
         print(f"Connectivity matrix shape: {self.GC_to_PC_conn_mtx_mod1.shape}")  # (100, 100)
-        # ### GC to PC
-        # self.GC_to_PC_conn_mtx_mod1 = self.update_conn_STDP(
-        #     pre_r=GC_modules_activity,  # activity of the grid cells
-        #     post_r=self.r,  # activity of the place cells
-        #     conn_mtx=self.GC_to_PC_conn_mtx_mod1,  # connectivity matrix for place cells TODO: initiate the connectivity matrix beforehand!!!!!!!!!!!!!!!!!!
-        #     pre_avgr=self.pre_avgr_GC_PC,  # Use GC→PC specific variables
-        #     post_avgr=self.post_avgr_GC_PC,  # average activity of the grid cells
-        #     tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
-        #     tau_STDP_post=50,  # time constant for post-synaptic trace decay
-        #     learning_rate=0.01,  # learning rate for weight updates
-        #     J_max=0.5,  # maximum weight value
-        #     scaled_learning_rate=False  # whether to scale learning rates based on current weights
-        # )
+        ### GC to PC
+        dW = self.update_conn_STDP(
+            pre_r=GC_modules_activity,  # activity of the grid cells
+            post_r=self.r,  # activity of the place cells
+            conn_mtx=self.GC_to_PC_conn_mtx_mod1,  # connectivity matrix for place cells TODO: initiate the connectivity matrix beforehand!!!!!!!!!!!!!!!!!!
+            pre_avgr=self.pre_avgr_GC_PC,  # Use GC→PC specific variables
+            post_avgr=self.post_avgr_GC_PC,  # average activity of the grid cells
+            tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
+            tau_STDP_post=50,  # time constant for post-synaptic trace decay
+            learning_rate=0.01,  # learning rate for weight updates
+            J_max=0.5,  # maximum weight value
+            scaled_learning_rate=False  # whether to scale learning rates based on current weights
+        )
+        self.GC_to_PC_conn_mtx_mod1.value += 0*dW
         # def GC_to_PC_conn_mtx(GC_module_input, ...mtx, ...activity) # for len(GC_module_input, axis = 1)
         #     mtx = update_conn_STDP(self, pre.r, post.r)
         #     return mtx
 
-        self.I_GC = bm.matmul((self.GC_to_PC_conn_mtx_mod1.T), GC_modules_activity) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
+        self.I_GC = bm.matmul((self.GC_to_PC_conn_mtx_mod1).T, GC_modules_activity) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
 
-        ### External sensory input from the alternative streams
-        # self.I_ext = self.pos_to_act(loc)
+        ## External sensory input from the alternative streams
+        self.I_ext = self.pos_to_act(loc)
 
-        ### PC to PC within the same layer
-        # self.conn_mtx_PC = self.update_conn_STDP(
-        #     pre_r=self.r,  # activity of the place cells
-        #     post_r=self.r,  # activity of the place cells
-        #     conn_mtx=self.conn_mtx_PC,  # connectivity matrix for place cells
-        #     pre_avgr=self.pre_avgr_PC_PC,  # Use PC→PC specific variables
-        #     post_avgr=self.post_avgr_PC_PC,  # average activity of the grid cells
-        #     tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
-        #     tau_STDP_post=50,  # time constant for post-synaptic trace decay
-        #     learning_rate=0.01,  # learning rate for weight updates
-        #     J_max=0.5,  # maximum weight value
-        #     scaled_learning_rate=True  # whether to scale learning rates based on current weights
-        # )
+        ## PC to PC within the same layer
+        self.conn_mtx_PC = self.update_conn_STDP(
+            pre_r=self.r,  # activity of the place cells
+            post_r=self.r,  # activity of the place cells
+            conn_mtx=self.conn_mtx_PC,  # connectivity matrix for place cells
+            pre_avgr=self.pre_avgr_PC_PC,  # Use PC→PC specific variables
+            post_avgr=self.post_avgr_PC_PC,  # average activity of the grid cells
+            tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
+            tau_STDP_post=50,  # time constant for post-synaptic trace decay
+            learning_rate=0.01,  # learning rate for weight updates
+            J_max=0.5,  # maximum weight value
+            scaled_learning_rate=True  # whether to scale learning rates based on current weights
+        )
         I_recurrent = bm.matmul(self.conn_mtx_PC, self.r) + self.noise_strength * bm.random.randn((self.n_cells))
 
         u,v = self.integral(self.u, self.v, bp.share["t"], I_recurrent, bm.dt)
