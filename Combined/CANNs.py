@@ -442,7 +442,7 @@ class PC_CANN(bp.DynamicalSystem):
         mbar = 75.0,
         I_ext_mag=3.0,
         noise_strength=0.01,
-        GC_net=None,  # Grid cell network to connect to for now just one but make an array input of objects in the future TODO
+        GC_modules=None,  # Grid cell network to connect to for now just one but make an array input of objects in the future TODO
         A_plus=0.01,
         A_minus=0.012 
         # range_min = -bm.pi,
@@ -466,6 +466,7 @@ class PC_CANN(bp.DynamicalSystem):
         self.noise_strength = noise_strength
         self.A_plus = A_plus
         self.A_minus = A_minus
+
         # self.range_max = range_max  # Maximum value of the feature space
         # self.range_min = range_min  # Minimum value of the feature space
         # self.feature_range = range_max - range_min  # Range of the feature space  
@@ -505,7 +506,8 @@ class PC_CANN(bp.DynamicalSystem):
         # self.y_grid = y_grid.flatten()
         # self.value_grid = bm.stack([self.x_grid, self.y_grid]).T #each neuron is assigned a point in the 2D grid
         
-        self.GC_net = GC_net  # Grid cell network to connect to, should be an instance of GC_CANN
+        self.GC_modules = GC_modules if GC_modules is not None else []
+        self.num_modules = len(self.GC_modules)  # Grid cell network to connect to, should be an instance of GC_CANN
 
         #============== Coordinate Transform Matrix ===========         Copied from GCs. Placeholder for now. May not be necessary.
         if Grid_type == 'Hexagonal':
@@ -521,23 +523,23 @@ class PC_CANN(bp.DynamicalSystem):
         self.conn_mtx_PC= bm.Variable(self.make_connections())  # Create the connectivity matrix for the place cells
         self.conn_mtx_PC_copy = self.conn_mtx_PC.copy()  # Copy of the connectivity matrix for later use
 
-        #Creating a GC to PC connectivity matrix, TODO: add ability to simultaneously create more than one matrix across different modules
-        # if self.GC_net:
-        self.GC_to_PC_conn_mtx_mod1 = bm.Variable(self.make_conn_GC_to_PC()) 
+        # Initialize connectivity matrices for each grid module
+        self.GC_to_PC_conn_mtx = []  # List of connectivity matrices
+        self.pre_avgr_GC_PC = []      # Pre-synaptic averages per module
+        self.post_avgr_GC_PC = []     # Post-synaptic averages per module
+        self.pre_post_avgr_GC_PC = [] # Pre-post correlation matrices per module
 
+        for gc_net in self.GC_modules:
+            # Create connectivity matrix for this module
+            conn_mtx = bm.Variable(self.make_conn_GC_to_PC(gc_net))
+            self.GC_to_PC_conn_mtx.append(conn_mtx)
+            
+            # Initialize STDP variables for this module
+            n_gc = gc_net.n_cells
+            self.pre_avgr_GC_PC.append(bm.Variable(bm.zeros(n_gc) * 0.3))
+            self.post_avgr_GC_PC.append(bm.Variable(bm.zeros(self.n_cells) * 0.3))
+            self.pre_post_avgr_GC_PC.append(bm.Variable(bm.zeros((n_gc, self.n_cells)) * 0.3))
 
-        #Initialize the avg activity of the GC and PC functions. TODO: make this into a function that creates these across many GC modules
-        #TODO: make this create different averages for the PC-PC conn mtx and GC-PC conn mtx
-        self.pre_avgr= bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)  # Pre-synaptic average rate
-        self.post_avgr= bm.Variable(bm.zeros(self.n_cells) * 0.3)  # Post-synaptic average rate
-
-        # Separate STDP variables for GC→PC connections
-        self.pre_avgr_GC_PC = bm.Variable(bm.zeros(self.GC_net.n_cells) * 0.3)
-        self.post_avgr_GC_PC = bm.Variable(bm.zeros(self.n_cells) * 0.3)
-
-        #for Hebbian connectivity weigth update using covariance
-        self.pre_post_avgr_GC_PC = bm.Variable(bm.zeros((self.GC_net.n_cells, self.n_cells)) * 0.3)  # Pre-synaptic average rate for GC-PC connections
-        
         # Separate STDP variables for PC→PC connections
         self.pre_avgr_PC_PC = bm.Variable(bm.zeros(self.n_cells) * 0.3)
         self.post_avgr_PC_PC = bm.Variable(bm.zeros(self.n_cells) * 0.3)
@@ -585,26 +587,33 @@ class PC_CANN(bp.DynamicalSystem):
             return create_a_single_con(self.value_grid)
         else: # If random connections are desired
             return bm.random.uniform(0, self.alpha/50, (self.n_cells, self.n_cells))
-
-    def make_conn_GC_to_PC(self): #in case the connectivity matrix should be varied, add more parameters
-        #adjust the max connectivity strength by the ratio between the n_cells in GC and PC
-        rescaled_alpha_term= (self.n_cells/ self.GC_net.n_cells)**0.5 #TODO: with multiple GC modules projecting to the same pop of PCs may need to divide by the number 
+    
+    def make_conn_GC_to_PC(self, gc_net):
+        rescaled_alpha_term = (self.n_cells / gc_net.n_cells) ** 0.5
         alpha_GC = self.I_ext_mag * rescaled_alpha_term
 
-        #convert pos in the value grid for place cells to phase
-        pc_phase = self.pos_to_phase(self.value_grid.T).T #since the function expects an array of shape (2, n_cells)
-        gc_phase = self.GC_net.value_grid
+        # Get transformation parameters from grid module
+        coor_transform = gc_net.coor_transform
+        ratio = gc_net.ratio
+        
+        # Convert PC positions to phase in this module's space
+        scaled_pos = self.value_grid * ratio
+        transformed_pos = bm.matmul(scaled_pos, coor_transform.T) + bm.pi
+        phase_x = bm.mod(transformed_pos[:, 0], 2 * bm.pi) - bm.pi
+        phase_y = bm.mod(transformed_pos[:, 1], 2 * bm.pi) - bm.pi
+        pc_phase = bm.stack([phase_x, phase_y], axis=1)
+        
+        gc_phase = gc_net.value_grid
 
         @jax.vmap
-        def get_W_exc(v): 
-                diff = v-pc_phase
-                d_circ= self.circle_period(diff)
-                d = self.dist_lin(d_circ)                                                          # Distance between preferred PC phase and preferred GC phase
-                W_exc = alpha_GC * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
-                return W_exc                                                                       # Connection strenght between each GC and each PC
-        J_conn= get_W_exc(gc_phase)
-        return J_conn  # Return the connectivity matrix for the place cells
-
+        def get_W_exc(gc_phase_point):
+            diff = gc_phase_point - pc_phase
+            d_circ = self.circle_period(diff)
+            d = self.dist_lin(d_circ)
+            W_exc = alpha_GC * bm.exp(-0.5 * bm.square(d / (2 * self.sigma))) / (bm.sqrt(2 * bm.pi) * 2 * self.sigma)
+            return W_exc
+        
+        return get_W_exc(gc_phase)
 
     def circle_period(self, d):
         '''
@@ -793,29 +802,36 @@ class PC_CANN(bp.DynamicalSystem):
         GC_module_input : np.ndarray
             Input from grid cells, which is a matrix of shape (n_cells, n_modules) where n_modules is the number of grid cell modules and r is their activity.
         """
-        print(f"GC activity shape: {GC_modules_activity.shape}")  # (100,)
-        print(f"Connectivity matrix shape: {self.GC_to_PC_conn_mtx_mod1.shape}")  # (100, 100)
+        # print(f"GC activity shape: {GC_modules_activity.shape}")  # (100,)
+        # print(f"Connectivity matrix shape: {self.GC_to_PC_conn_mtx_mod1.shape}")  # (100, 100)
         
         
         # ################STDP################
         ### GC to PC
-        new_GC_PC = self.update_conn_STDP(
-            pre_r=GC_modules_activity,  # activity of the grid cells
-            post_r=self.r,  # activity of the place cells
-            conn_mtx=self.GC_to_PC_conn_mtx_mod1,  # connectivity matrix for place cells TODO: initiate the connectivity matrix beforehand!!!!!!!!!!!!!!!!!!
-            pre_avgr=self.pre_avgr_GC_PC,  # Use GC→PC specific variables
-            post_avgr=self.post_avgr_GC_PC,  # average activity of the grid cells
-            tau_STDP_pre=50,  # time constant for pre-synaptic trace decay
-            tau_STDP_post=50,  # time constant for post-synaptic trace decay
-            learning_rate=0.01,  # learning rate for weight updates
-            J_max=0.5,  # maximum weight value
-            scaled_learning_rate=False  # whether to scale learning rates based on current weights
-        )
-        # self.GC_to_PC_conn_mtx_mod1.value += 0*dW
-        # def GC_to_PC_conn_mtx(GC_module_input, ...mtx, ...activity) # for len(GC_module_input, axis = 1)
-        #     mtx = update_conn_STDP(self, pre.r, post.r)
-        #     return mtx
-
+        for i in range(self.num_modules):
+            # Update STDP for this module
+            new_conn = self.update_conn_STDP(
+                pre_r=GC_modules_activity[i],
+                post_r=self.r,
+                conn_mtx=self.GC_to_PC_conn_mtx[i],
+                pre_avgr=self.pre_avgr_GC_PC[i],
+                post_avgr=self.post_avgr_GC_PC[i],
+                tau_STDP_pre=50,
+                tau_STDP_post=50,
+                learning_rate=0.01,
+                J_max=0.5,
+                scaled_learning_rate=False
+            )
+            self.GC_to_PC_conn_mtx[i].value = new_conn
+        
+        # Calculate total grid cell input
+        I_GC_total = bm.zeros(self.n_cells)
+        for i in range(self.num_modules):
+            I_GC_total += bm.matmul(
+                self.GC_to_PC_conn_mtx[i].T, 
+                GC_modules_activity[i]
+            )
+        self.I_GC.value = I_GC_total
         
 
         ## PC to PC within the same layer
@@ -853,12 +869,10 @@ class PC_CANN(bp.DynamicalSystem):
         #     pre_post_avg = self.pre_post_avgr_PC_PC
         # )  
 
-
-        self.GC_to_PC_conn_mtx_mod1.value = new_GC_PC  # Update the connectivity matrix for place cells
                                                 
         self.conn_mtx_PC.value = new_PC_PC  # Update the connectivity matrix for place cells
         
-        self.I_GC = bm.matmul((self.GC_to_PC_conn_mtx_mod1).T, GC_modules_activity) #might need to transpose the GC_to_PC_conn_mtx here, but not sure yet
+
 
         ## External sensory input from the alternative streams
         # self.I_ext = self.pos_to_act(loc)
