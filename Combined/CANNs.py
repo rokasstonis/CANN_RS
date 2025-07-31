@@ -185,6 +185,7 @@ class GC_CANN(bp.DynamicalSystem):
     def __init__(
         self,
         n_cells=30, #runs veery slow with n_cells > 10, but can be increased to 100 or more
+        ratio=1,
         tau=10.0,
         tau_v=100.0,
         k=1,
@@ -194,6 +195,7 @@ class GC_CANN(bp.DynamicalSystem):
         I_ext_mag=3.0,
         num_hd=100,
         g = 1000,
+        geometry='Hexagonal',  # 'Rectangle' or 'Hexagonal'
         adaptation=True,  # Whether to use adaptation variable
         noise_strength=0.01,
         range_min = -bm.pi,
@@ -205,20 +207,22 @@ class GC_CANN(bp.DynamicalSystem):
         self.n_cells_x = n_cells
         self.n_cells_y = n_cells
         self.n_cells = self.n_cells_x * self.n_cells_y #number of neurons in TWO DIMENSION
+        self.ratio = ratio
+        self.Lambda = (bm.pi*2)/self.ratio #like in eq. 6 in Ji et al., 2024, used to adjust the spacing between the receptive fields of GCs: higher ratio → smaller Lambda → finer grid (closer spacing).
         self.tau = tau
         self.tau_v = tau_v
         self.k = k # global inhibition variable like in HD CANN
         self.alpha = alpha #equivalent to J0 in ZJ code
-        self.sigma = sigma #half-width of the connection, CAUTION: this is a fraction of 2π, not the standard deviation of the Gaussian, see make_connections method
+        self.sigma = sigma/self.ratio #CAUTION: half-width of the connection, scales inveresely with ratio - the higher the ratio, the smaller the sigma, i.e., the smaller the receptive field
         self.mbar = mbar
         self.I_ext_mag = I_ext_mag
         self.num_hd = num_hd
         self.g = g
         self.alpha = alpha / g # max synaptic strength
         self.m = mbar * tau / tau_v
+        self.geometry = geometry
         self.adaptation = adaptation
         self.noise_strength = noise_strength
-        self.Lambda = (bm.pi*2)/1
         self.range_max = range_max  # Maximum value of the feature space
         self.range_min = range_min  # Minimum value of the feature space
         self.feature_range = range_max - range_min
@@ -235,18 +239,29 @@ class GC_CANN(bp.DynamicalSystem):
         self.value_bump = self.value_grid *4
         self.rho = self.n_cells / (self.feature_range * self.feature_range) #n_cells**2 / (2 * np.pi)**2 #neuronal density
         self.dxy = 1/self.rho # stimulus density
-        self.coor_transform = bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]]) #transform matrix to convert the spatial loc to the coords on the hexagonal grid, like in Ji et al., 2024bm.array([[1, 0], [0, 1]]) #
-        self.coor_transform_inv = bm.linalg.inv(self.coor_transform)  # Inverse transform matrix
 
-        N_c = 8
-        Candidate_center = bm.zeros([N_c,N_c,2])
+        n_cent_cand = 32
 
-        for ni in range(N_c):
-            for nj in range(N_c):
-                Candidate_center[ni,nj,0] = (-2+ni)*self.Lambda + (-2+nj)*self.Lambda/2
-                Candidate_center[ni,nj,1] = (-2+nj)*self.Lambda * bm.sqrt(3)/2
-        self.Candidate_center = Candidate_center.reshape([N_c**2,2])
+        Candidate_center = bm.zeros([n_cent_cand,n_cent_cand,2]) #32×32 grid of candidate positions, resulting in a total of 1,024 possible center locations.
 
+        if self.geometry == 'Hexagonal':
+            self.coor_transform = bm.array([[1 , -1/bm.sqrt(3)],[0, 2/bm.sqrt(3)]])
+            self.coor_transform_inv = np.linalg.inv(self.coor_transform)
+            for ni in range(n_cent_cand):
+                for nj in range(n_cent_cand):
+                    Candidate_center[ni,nj,0] = (-int(n_cent_cand/2)+ni)*self.Lambda + (-2+nj)*self.Lambda/2
+                    Candidate_center[ni,nj,1] = (-int(n_cent_cand/2)+nj)*self.Lambda * bm.sqrt(3)/2
+            self.Candidate_center = Candidate_center.reshape([n_cent_cand**2,2])
+
+        if self.geometry == 'Rectangle':
+            self.coor_transform = bm.array([[1, 0], [0, 1]])
+            self.coor_transform_inv = self.coor_transform # same since rectangle 
+            for ni in range(n_cent_cand):
+                for nj in range(n_cent_cand):
+                    Candidate_center[ni,nj,0] = (-int(n_cent_cand/2)+ni)*self.Lambda
+                    Candidate_center[ni,nj,1] = (-int(n_cent_cand/2)+nj)*self.Lambda
+            self.Candidate_center = Candidate_center.reshape([n_cent_cand**2,2])
+        self.pos_grid = bm.matmul(self.coor_transform_inv, bm.transpose(self.value_grid)).T
 
         self.conn_mtx = self.make_connections() 
 
@@ -317,7 +332,7 @@ class GC_CANN(bp.DynamicalSystem):
         # loc = bm.array(loc)
         # loc = bm.dot(self.coor_transform, loc)
         phase = bm.matmul(self.coor_transform, loc*1)+ bm.pi  # convert the position to the coordinates on the hexagonal grid - 1 for later finding where the ratio should be
-        phase_x = bm.mod(phase[0], 2 * bm.pi) - bm.pi
+        phase_x = bm.mod(phase[0], 2 * bm.pi) - bm.pi #####add lambda here and below like in equation 6!
         phase_y = bm.mod(phase[1], 2 * bm.pi) - bm.pi
         Phase = bm.array([phase_x, phase_y])
         return Phase
@@ -358,40 +373,27 @@ class GC_CANN(bp.DynamicalSystem):
         I_total_hd = bm.matmul(input.transpose(), hd_weight).reshape(-1,) * ThetaModulation
         return I_total_hd
     
-    def get_centre(self, loc):
+    def get_centre(self, pos):
         exppos_x = bm.exp(1j * self.x_grid)
         exppos_y = bm.exp(1j * self.y_grid)
         r = bm.where(self.r > bm.max(self.r) * 0.1, self.r, 0)
+        centre_phase = bm.zeros(2,)
+        centre_phase[0] = bm.angle(bm.sum(exppos_x * r))
+        centre_phase[1] = bm.angle(bm.sum(exppos_y * r))
+
+        centre_pos = bm.zeros(2,)
+        centre_pos = bm.matmul(self.coor_transform_inv, centre_phase)/(self.ratio)
+        # print(centre_pos.shape)
         
-        # # self.centre = bm.zeros(2,)
-        # self.centre[0] = bm.angle(bm.sum(exppos_x * r))  # x coordinate of the bump
-        # self.centre[1] = bm.angle(bm.sum(exppos_y * r))  # y coordinate of the bump
+        Candidate_centre = self.Candidate_center + centre_pos 
+        distances = bm.linalg.norm(Candidate_centre - pos, axis=1)
 
-        
-        centre_phase= bm.array([bm.angle(bm.sum(exppos_x * r)), bm.angle(bm.sum(exppos_y * r))])    # (modified) Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
-        self.centre_phase.value = centre_phase                                                      # (modified) Updates population activity centre                                                                    
-
-        centre_pos = bm.zeros(2)                                                                  # Initialise array to store population vector centre
-        centre_pos = bm.matmul(self.coor_transform_inv, centre_phase) / 1
-        Candidate_center = self.Candidate_center + centre_pos
-        distances = bm.linalg.norm(Candidate_center - loc, axis=1)
-
-        # 找到最小距离的点的索引
         closest_index = bm.argmin(distances)
 
-        # 找到最近的点
-        self.centre_pos = Candidate_center[closest_index]
-        self.centre_pos.value = centre_phase
-
-        # centre_phase_ext= bm.array([bm.angle(bm.sum(exppos_x * self.input)), bm.angle(bm.sum(exppos_y * self.input))])    # (modified) Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
-        # self.centre_I.value = centre_phase_ext                               # (modified) Updates population activity centre
-
-
-        self.centre[0] = bm.angle(bm.sum(exppos_x * r))                                             # Multiplies position vector (exppos_x) by activity (r) & sums results to get weighted pop vector, then extracts phase (bm.angle()) to get dominant firing location
-        self.centre[1] = bm.angle(bm.sum(exppos_y * r))   
-
-        # centre_pos = bm.zeros(2,)
-        # centre_pos = bm.matmul(, centre_phase)  # convert the phase to the coordinates on the hexagonal grid
+        # Find the closest point
+        self.centre_pos = Candidate_centre[closest_index]
+        # self.centre_pos = centre_pos
+        self.centre_phase.value = centre_phase
 
         d = bm.asarray(self.centre_pos) - self.value_bump
         delta_x = d[:, 0]
@@ -656,7 +658,8 @@ class PC_CANN(bp.DynamicalSystem):
         '''
         # loc = bm.array(loc)
         # loc = bm.dot(self.coor_transform, loc)
-        phase = bm.matmul(self.coor_transform, loc)+ bm.pi  # convert the position to the coordinates on the hexagonal grid - 1 for later finding where the ratio should be
+        pos = loc * self.ratio # ratio = inverse of grid scale
+        phase = bm.matmul(self.coor_transform, pos)+ bm.pi  # convert the position to the coordinates on the hexagonal grid - 1 for later finding where the ratio should be
         phase_x = bm.mod(phase[0], 2 * bm.pi) - bm.pi
         phase_y = bm.mod(phase[1], 2 * bm.pi) - bm.pi
         # Stack results: (N, 2)
@@ -873,5 +876,10 @@ class PC_CANN(bp.DynamicalSystem):
         
 
 
+    #diffent modules:
+    # ✅ - different spacing param that the trans GCs were multiplied by in modulus (lambda like in Ji et al., 2024) 
+    # also increase the grid receptive field size - (scale the sigma param) - bigger with bigger spacing
+    # - 0-60 degree rotation of the grids (adjust the coor_transform matrix)
+    # - random grid phase offset across modules (add in pos_to_phase calculation)
     
     
